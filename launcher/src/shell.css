@@ -1385,7 +1385,8 @@ select:disabled {
   }
 
   .wordmark-name {
-    font-size: 8px;
+    font-size: 10px;
+    font-stretch: 100%;
     text-align: center;
   }
 
