@@ -166,7 +166,7 @@ select:disabled {
   font-style: italic;
   font-weight: 900;
   font-stretch: 118%;
-  font-size: 30px;
+  font-size: 20px;
   line-height: 0.86;
   letter-spacing: -0.02em;
   text-transform: uppercase;
@@ -1356,6 +1356,10 @@ select:disabled {
     --rail-width: 186px;
   }
 
+  .wordmark-name {
+    font-size: 16px;
+  }
+
   .canvas-inner {
     padding: 24px 26px 22px;
   }
@@ -1381,7 +1385,8 @@ select:disabled {
   }
 
   .wordmark-name {
-    font-size: 15px;
+    font-size: 8px;
+    text-align: center;
   }
 
   .wordmark-by,

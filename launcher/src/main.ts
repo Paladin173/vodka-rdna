@@ -5505,9 +5505,9 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>by skuza</span>
+          <div class="wordmark" data-tauri-drag-region aria-label="VODKA-RDNA, based on VODKA by skuza">
+            <span class="wordmark-name" data-tauri-drag-region>VODKA-RDNA</span>
+            <span class="wordmark-by" data-tauri-drag-region>based on VODKA by skuza</span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(

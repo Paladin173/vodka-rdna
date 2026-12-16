@@ -291,6 +291,8 @@ The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.e
 
 For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
 
+For releases, build from the intended release commit with `.\scripts\build-release.ps1` without `-SkipBuild`, then open `vodka-launcher.exe` from the generated package and check that the navigation wordmark and Windows window title say VODKA-RDNA. Publish the verified package and its matching `SHA256SUMS.txt` through the usual release process. Merging a branding change alone does not update an installed launcher; users receive it after a release containing it is installed or offered by the updater.
+
 ## License and credits
 
 vodka-rdna is licensed under **GPL-3.0-or-later**, as VODKA is. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
