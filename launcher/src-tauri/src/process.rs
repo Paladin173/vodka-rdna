@@ -668,10 +668,28 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_SKIP_INTRO", "1");
         child.arg("-skipToIIS");
     }
+    // RX 9000 (RDNA 4): the memory tuning on by default (`hardware::RDNA4_MEMORY_ENV`).
+    // A value in the player's own environment is left as it is, and the
+    // custom environment variables below come after, so either wins.
+    if crate::hardware::detect().rdna4 {
+        for (key, value) in rdna4_defaults(|key| std::env::var_os(key).is_some()) {
+            child.env(key, value);
+        }
+    }
     for (key, value) in &launch.custom_env {
         child.env(key, value);
     }
     Ok(child)
+}
+
+/// The RDNA 4 memory defaults that `already_set` (the launcher's own
+/// environment) does not set.
+fn rdna4_defaults(already_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    crate::hardware::RDNA4_MEMORY_ENV
+        .iter()
+        .copied()
+        .filter(|(key, _)| !already_set(key))
+        .collect()
 }
 
 fn progress(text: &str) -> Option<(u64, u64)> {
@@ -872,13 +890,19 @@ impl Runner {
             output.log_only(&format!(
                 "==================== SESSION START (unix={unix_now}) ====================\n\
                  launcher: {} (build {})\n\
-                 hardware: gpu={} (VRAM {}) | cores={} | os={}\n\
+                 hardware: gpu={} (VRAM {}) | cores={} | cpu={} ({}, {}P+{}E, compute {:.1}, {}) | os={}\n\
                  options: console={} res={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
                 env!("CARGO_PKG_VERSION"),
                 env!("VODKA_BUILD_ID"),
                 hw.gpu.as_deref().unwrap_or("unknown"),
                 vram,
                 hw.logical_cores,
+                hw.cpu.name.as_deref().unwrap_or("unknown"),
+                hw.cpu.arch,
+                hw.cpu.p_cores,
+                hw.cpu.e_cores,
+                hw.cpu.compute,
+                hw.cpu.tier,
                 hw.os,
                 config.launch.console,
                 config.launch.resolution,
@@ -1893,6 +1917,19 @@ mod tests {
         assert!(check_version_change(&base, &cache, "1.3.5"));
         assert!(!cache.join("shaders").exists());
         assert!(base.join(UPDATE_RECOMPILE_MARKER).is_file());
+    }
+
+    #[test]
+    fn rdna4_defaults_leave_what_the_player_set() {
+        assert_eq!(
+            super::rdna4_defaults(|_| false),
+            vec![("LARP_SMART_TRIM", "1"), ("LARP_VIEW_RESIDENCY", "1")]
+        );
+        assert_eq!(
+            super::rdna4_defaults(|key| key == "LARP_SMART_TRIM"),
+            vec![("LARP_VIEW_RESIDENCY", "1")]
+        );
+        assert!(super::rdna4_defaults(|_| true).is_empty());
     }
 
     #[test]
