@@ -28,7 +28,7 @@
    powershell -ExecutionPolicy Bypass -File .\play.ps1 -Game 'D:\Games\YourGameFolder'
    ```
 
-   When an update is available, the launcher shows the release notes in its update banner. NVIDIA-only controls are locked when no NVIDIA GPU is detected; on AMD systems they can be enabled for the current launcher session with a warning. Existing saved settings are not changed and may still affect the game. On systems with mixed GPU vendors, the active game GPU cannot be verified before launch, so the controls remain locked.
+   When an update is available, the launcher shows the release notes in its update banner. NVIDIA-only controls are locked when no NVIDIA GPU is detected; on AMD systems they can be enabled for the current launcher session with a warning. Existing saved settings are not changed and may still affect the game; use each setting's reset button to clear it. On systems with mixed GPU vendors, the active game GPU cannot be verified before launch, so the controls remain locked. GPU detection refreshes while the launcher is visible and before Play.
 
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
