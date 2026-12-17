@@ -126,9 +126,13 @@ fn apply_graphics_preset(
 }
 
 #[tauri::command]
-fn hardware_info(larp_exe: PathBuf, cpu_optimized: bool) -> hardware::Hardware {
-    let game_exe = cpu::game_exe(&larp_exe, cpu_optimized);
-    hardware::detect_for_game(&game_exe)
+async fn hardware_info(larp_exe: PathBuf, cpu_optimized: bool) -> Reply<hardware::Hardware> {
+    async_runtime::spawn_blocking(move || {
+        let game_exe = cpu::game_exe(&larp_exe, cpu_optimized);
+        hardware::detect_for_game(&game_exe)
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

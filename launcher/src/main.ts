@@ -3958,10 +3958,8 @@ async function refreshHardware(background = false): Promise<boolean> {
   const request = ++hardwareRequest
   const larpExe = config.paths.larpExe
   const cpuOptimized = config.launch.cpuOptimized
-  if (!background) {
-    gpuDetectionComplete = false
-    updateChrome()
-  }
+  gpuDetectionComplete = false
+  updateChrome()
   try {
     const result = await invoke<Hardware>('hardware_info', { larpExe, cpuOptimized })
     if (request !== hardwareRequest || larpExe !== config.paths.larpExe || cpuOptimized !== config.launch.cpuOptimized) {

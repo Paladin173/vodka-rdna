@@ -217,6 +217,32 @@ test('a late GPU result cannot overwrite a newer detection', async () => {
   assert.equal(globals.hardware.gameVendorId, 0x1002)
 })
 
+test('background detection locks NVIDIA actions until the result arrives', async () => {
+  let finish
+  const globals = {
+    hardwareRequest: 0,
+    config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
+    gpuDetectionComplete: true,
+    dangerousNvidiaSettingsEnabled: false,
+    hardware: { gameVendorId: 0x10de, gameGpu: 'NVIDIA' },
+    invoke: () => new Promise(resolve => { finish = resolve }),
+    tab: 'Play',
+    updateChrome: () => {},
+    updateFactsBar: () => {},
+    updateQuickGraphics: () => {},
+    hasKnownGameGpu: () => true,
+    settingsLoadFailure: undefined,
+    setNotice: () => {},
+    t: s => s,
+  }
+  const pending = launcherFunction('refreshHardware', globals)(true)
+  assert.equal(globals.gpuDetectionComplete, false)
+  finish({ gameVendorId: 0x1002, gameGpu: 'AMD' })
+  assert.equal(await pending, true)
+  assert.equal(globals.gpuDetectionComplete, true)
+  assert.equal(globals.hardware.gameVendorId, 0x1002)
+})
+
 test('driver action refuses an unrecognized check instead of opening the wrong vendor', async () => {
   let opened = false
   const globals = {
