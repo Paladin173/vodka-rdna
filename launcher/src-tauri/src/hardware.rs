@@ -220,6 +220,19 @@ fn common_adapter_vendor(vendors: &[u32]) -> Option<u32> {
     vendors.iter().all(|vendor| *vendor == first).then_some(first)
 }
 
+/// Index of the adapter with the most dedicated memory among those of `vendor`, given
+/// `(vendor id, dedicated memory)` pairs. `None` when the vendor is unknown or has no adapter.
+#[cfg(any(windows, test))]
+fn largest_adapter_of_vendor(adapters: &[(u32, usize)], vendor: Option<u32>) -> Option<usize> {
+    let vendor = vendor?;
+    adapters
+        .iter()
+        .enumerate()
+        .filter(|(_, (adapter_vendor, _))| *adapter_vendor == vendor)
+        .max_by_key(|(_, (_, memory))| *memory)
+        .map(|(index, _)| index)
+}
+
 #[cfg(any(windows, test))]
 fn resolve_game_vendor(vendors: &[u32], preferred_vendor: Option<u32>) -> Option<u32> {
     preferred_vendor
@@ -312,10 +325,11 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
     // plus an AMD dGPU), report the adapter with the most dedicated memory so the name, VRAM and
     // preset tier describe a real game GPU instead of staying at the primary adapter's values.
     let selected = preferred_adapter.as_ref().or_else(|| {
-        adapters
+        let memory: Vec<_> = adapters
             .iter()
-            .filter(|adapter| Some(adapter.VendorId) == vendor_id)
-            .max_by_key(|adapter| adapter.DedicatedVideoMemory)
+            .map(|adapter| (adapter.VendorId, adapter.DedicatedVideoMemory))
+            .collect();
+        largest_adapter_of_vendor(&memory, vendor_id).map(|index| &adapters[index])
     });
     let gpu = selected.map(|adapter| {
         String::from_utf16_lossy(&adapter.Description)
@@ -513,7 +527,7 @@ pub fn detect() -> Hardware {
 #[cfg(test)]
 mod tests {
     use super::{
-        common_adapter_vendor, is_rdna4, parse_gpu_preference, resolve_game_vendor,
+        common_adapter_vendor, is_rdna4, largest_adapter_of_vendor, parse_gpu_preference, resolve_game_vendor,
         should_block_amd_driver,
     };
 
@@ -545,6 +559,20 @@ mod tests {
         assert!(should_block_amd_driver(None, Some(0x1002), false, false));
         assert!(!should_block_amd_driver(Some(0x10de), Some(0x1002), true, false));
         assert!(!should_block_amd_driver(None, Some(0x10de), true, true));
+    }
+
+    #[test]
+    fn same_vendor_multi_gpu_picks_the_adapter_with_the_most_memory() {
+        let igpu_then_dgpu = [(0x1002, 512 << 20), (0x1002, 16 << 30)];
+        assert_eq!(largest_adapter_of_vendor(&igpu_then_dgpu, Some(0x1002)), Some(1));
+        let dgpu_then_igpu = [(0x1002, 16 << 30), (0x1002, 512 << 20)];
+        assert_eq!(largest_adapter_of_vendor(&dgpu_then_igpu, Some(0x1002)), Some(0));
+        // Mixed vendors resolve to no vendor, so nothing is selected.
+        let mixed = [(0x1002, 16 << 30), (0x10de, 8 << 30)];
+        assert_eq!(largest_adapter_of_vendor(&mixed, None), None);
+        // An explicit vendor ignores larger adapters from other vendors.
+        assert_eq!(largest_adapter_of_vendor(&mixed, Some(0x10de)), Some(1));
+        assert_eq!(largest_adapter_of_vendor(&[], Some(0x1002)), None);
     }
 
     #[test]
