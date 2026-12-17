@@ -504,7 +504,6 @@ function runtimeGlobals(hw, nvidiaAccess) {
     NVIDIA_RUNTIME_IDS: new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg']),
     CORE_RUNTIME_IDS: new Set(['shaders', 'agility', 'sdl', 'fsr']),
     canUseNvidiaOnlySettings: () => nvidiaAccess,
-    isNvidiaGpu: () => hw.gameVendorId === 0x10de,
     packages: ['shaders', 'agility', 'sdl', 'dlss', 'dlss-rr', 'fsr', 'xess', 'streamline', 'mfg'].map(id =>
       pkg(id, id === 'agility' ? 'Verified' : 'Missing')),
     larpRootDir: () => 'C:\\Game',
@@ -518,7 +517,7 @@ function runtimeGlobals(hw, nvidiaAccess) {
     t: s => s,
     icons: { download: '', upload: '', folder: '', refresh: '', copy: '' },
   }
-  for (const name of ['runtimeCategory', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'canInstallRuntime', 'canInstallDlssFg', 'coreRuntimes']) {
+  for (const name of ['isNvidiaGpu', 'runtimeCategory', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'canInstallRuntime', 'checkRuntimeAvailability', 'canInstallDlssFg', 'coreRuntimes']) {
     globals[name] = launcherFunction(name, globals)
   }
   return globals
@@ -613,11 +612,79 @@ test('DLSS FG install is not offered on an AMD-only PC even with the NVIDIA opt-
   assert.equal(g.canInstallDlssFg(), false)
   let invoked = 0
   Object.assign(g, {
+    runtimeRequest: 0,
+    tab: 'Console',
     isBusyProcess: () => false,
     invoke: async () => { invoked++; return g.packages },
     setNotice: () => {},
     updateChrome: () => {},
   })
-  await launcherFunction('installRuntimeIds', g)(['streamline', 'mfg'])
+  assert.equal(await launcherFunction('installRuntimeIds', g)(['streamline', 'mfg']), false)
   assert.equal(invoked, 0)
+})
+
+test('NVIDIA import stops if the adapter disappears while choosing files', async () => {
+  const g = runtimeGlobals({ gameVendorId: 0x10de, nvidiaAdapterPresent: true }, true)
+  const calls = []
+  const notices = []
+  Object.assign(g, {
+    runtimeRequest: 0,
+    gpuDetectionComplete: true,
+    tab: 'Console',
+    isBusyProcess: () => false,
+    invoke: async cmd => { calls.push(cmd); return g.packages },
+    setNotice: (msg, error) => { if (error) notices.push(msg) },
+    updateChrome: () => {},
+    drawRuntimeProgress: () => {},
+    open: async () => {
+      g.hardware.gameVendorId = 0x1002
+      g.hardware.nvidiaAdapterPresent = false
+      return ['MFGUnlocker.dll']
+    },
+  })
+  await launcherFunction('runRuntimeAction', g)('import', 'mfg')
+  assert.deepEqual(calls, [])
+  assert.match(notices.at(-1), /GPU that is not installed/)
+})
+
+test('DLSS FG install stops before the next package if NVIDIA permission is lost', async () => {
+  const g = runtimeGlobals({ gameVendorId: null, nvidiaAdapterPresent: true }, true)
+  const calls = []
+  const notices = []
+  Object.assign(g, {
+    runtimeRequest: 0,
+    tab: 'Console',
+    isBusyProcess: () => false,
+    invoke: async (cmd, args) => {
+      calls.push(args.id)
+      g.canUseNvidiaOnlySettings = () => false
+      return g.packages
+    },
+    setNotice: (msg, error) => { if (error) notices.push(msg) },
+    updateChrome: () => {},
+    drawRuntimeProgress: () => {},
+  })
+  await launcherFunction('installRuntimeIds', g)(['streamline', 'mfg'])
+  assert.deepEqual(calls, ['streamline'])
+  assert.match(notices.at(-1), /NVIDIA runtimes are locked/)
+})
+
+test('a failed hardware refresh removes NVIDIA runtime rows', async () => {
+  const g = runtimeGlobals({ gameVendorId: 0x10de, nvidiaAdapterPresent: true }, true)
+  const render = launcherFunction('renderRuntimes', g)
+  let html = render()
+  assert.match(html, /data-runtime-category="nvidia"/)
+  Object.assign(g, {
+    hardwareRequest: 0,
+    tab: 'Runtimes',
+    invoke: async () => { throw new Error('DXGI error') },
+    settingsLoadFailure: undefined,
+    setNotice: () => {},
+    renderPane: () => { html = render() },
+    updateChrome: () => {},
+    config: { ...g.config, launch: { cpuOptimized: false } },
+  })
+  assert.equal(await launcherFunction('refreshHardware', g)(), false)
+  assert.doesNotMatch(html, /data-runtime-category="nvidia"/)
+  assert.match(html, /data-runtime="xess"/)
 })

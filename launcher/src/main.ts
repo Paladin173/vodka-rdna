@@ -377,6 +377,18 @@ function canInstallRuntime(id: string): boolean {
   return isRuntimeOffered(id) && !isNvidiaRuntimeLocked(id)
 }
 
+function checkRuntimeAvailability(id: string | undefined): boolean {
+  if (!isRuntimeOffered(id)) {
+    setNotice(t('This runtime needs a GPU that is not installed in this PC.'), true)
+    return false
+  }
+  if (isNvidiaRuntimeLocked(id)) {
+    setNotice(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'), true)
+    return false
+  }
+  return true
+}
+
 /** DLSS FG needs Streamline + MFG-Unlocker, which are only offered with an NVIDIA adapter. */
 function canInstallDlssFg(): boolean {
   return canInstallRuntime('streamline') && canInstallRuntime('mfg')
@@ -4129,6 +4141,7 @@ async function refreshHardware(background = false): Promise<boolean> {
     }
     if (tab === 'Play') updateQuickGraphics()
     else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+    else if (tab === 'Runtimes') renderPane()
     updateChrome()
     return false
   }
@@ -4411,9 +4424,8 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   }
 }
 
-async function installRuntimeIds(requested: string[]): Promise<void> {
-  const ids = requested.filter(canInstallRuntime)
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return
+async function installRuntimeIds(ids: string[]): Promise<boolean> {
+  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return false
   runtimeBusy = true
   runtimeRequest++
   runtimeLoading = false
@@ -4423,6 +4435,7 @@ async function installRuntimeIds(requested: string[]): Promise<void> {
   try {
     const larpExe = config.paths.larpExe
     for (const id of ids) {
+      if (!checkRuntimeAvailability(id)) return false
       runtimeProgress = { id, message: `Installing ${id}…`, bytes: 0, total: null }
       updateChrome()
       drawRuntimeProgress()
@@ -4430,9 +4443,11 @@ async function installRuntimeIds(requested: string[]): Promise<void> {
     }
     runtimesChecked = true
     setNotice('Installed and verified DLSS Frame Gen + MFG-Unlocker runtimes.')
+    return true
   } catch (error) {
     setNotice(error, true)
     await refreshRuntimes(false)
+    return false
   } finally {
     runtimeBusy = false
     runtimeProgress = undefined
@@ -4452,14 +4467,7 @@ async function installRuntimeIds(requested: string[]): Promise<void> {
 async function runRuntimeAction(act: string, id?: string): Promise<void> {
   if (runtimeBusy || isBusyProcess() || !config.paths.larpExe) return
   const packageId = act === 'import' ? id : act
-  if (!isRuntimeOffered(packageId)) {
-    setNotice(t('This runtime needs a GPU that is not installed in this PC.'), true)
-    return
-  }
-  if (isNvidiaRuntimeLocked(packageId)) {
-    setNotice(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'), true)
-    return
-  }
+  if (!checkRuntimeAvailability(packageId)) return
   let files: string[] = []
   if (act === 'import') {
     const selection = await open({
@@ -4469,6 +4477,9 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     })
     files = Array.isArray(selection) ? selection : selection ? [selection] : []
     if (!files.length || runtimeBusy || isBusyProcess()) return
+    // Closing the native picker can trigger a GPU refresh as the launcher regains focus.
+    if (packageId && NVIDIA_RUNTIME_IDS.has(packageId) && !gpuDetectionComplete && !(await refreshHardware())) return
+    if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !checkRuntimeAvailability(packageId)) return
   }
 
   runtimeBusy = true
@@ -5043,8 +5054,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
-      await installRuntimeIds(toInstall)
-      if (isNvidiaGpu()) {
+      if ((await installRuntimeIds(toInstall)) && isNvidiaGpu()) {
         applyBestPreset()
       }
       break
