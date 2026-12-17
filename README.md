@@ -28,6 +28,8 @@
    powershell -ExecutionPolicy Bypass -File .\play.ps1 -Game 'D:\Games\YourGameFolder'
    ```
 
+   When an update is available, the launcher shows the release notes in its update banner. NVIDIA-only controls are locked when no NVIDIA GPU is detected; on AMD systems they can be enabled for the current launcher session with a warning. Existing saved settings are not changed and may still affect the game. On systems with mixed GPU vendors, the active game GPU cannot be verified before launch, so the controls remain locked.
+
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
    - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
@@ -107,6 +109,8 @@ For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` fro
 ### GUI launcher
 
 Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+
+**Settings → Advanced → Custom Environment Variables** includes diagnostic presets with their exact environment values and an explanation beside each button (below it on smaller windows). Click again to remove a preset; the two DRED modes are alternatives. These options are for troubleshooting and can reduce performance or change rendering.
 
 ### Command line
 

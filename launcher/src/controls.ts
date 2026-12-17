@@ -479,16 +479,18 @@ export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_de
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
-  'dlssPreset',
-  'ray_reconstruction',
-  'dlssInt8',
   'upscaler_sharpening',
   'upscaler_sharpener',
   'frame_generation',
   'frame_generator',
+  'anti_lag',
+]
+export const upscalingNvidiaFields: string[] = [
+  'dlssPreset',
+  'ray_reconstruction',
+  'dlssInt8',
   'useMfgUnlocker',
   'reflex',
-  'anti_lag',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
@@ -515,7 +517,8 @@ export const advancedEngineFields: string[] = [
   'sync_interval',
 ]
 
-export const advancedOverrideFields: string[] = ['diagnosticMode', 'mfgUnlocker', 'ultimateEdition', 'addOnPack']
+export const advancedOverrideFields: string[] = ['diagnosticMode', 'ultimateEdition', 'addOnPack']
+export const advancedNvidiaFields: string[] = ['mfgUnlocker']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
@@ -526,8 +529,8 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS, FSR, or XeSS.',
   upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
-  upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
-  upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
+  upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS and XeSS, built-in RCAS for FSR).',
+  upscaler_sharpener: 'AMD RCAS/CAS filter for DLSS and XeSS: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
   frame_generation: 'Inserts generated frames between rendered frames for smoother motion (FSR is 2×; XeSS is 2× on NVIDIA/AMD and up to 4× on Intel Arc).',
   frame_generator: 'DLSS uses NVIDIA Streamline (2×–4×); FSR works on any GPU (2×); XeSS runs at 2× on NVIDIA/AMD and 2×–4× on Intel Arc.',
   reflex: 'Reduces input latency, especially helpful with DLSS Frame Generation.',

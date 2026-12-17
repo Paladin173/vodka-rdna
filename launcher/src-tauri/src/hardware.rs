@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::presets::{self, MIN_AMD_DRIVER_STR};
@@ -7,6 +9,9 @@ use crate::presets::{self, MIN_AMD_DRIVER_STR};
 pub struct Hardware {
     pub gpu: Option<String>,
     pub vendor_id: Option<u32>,
+    /// Adapter name when exactly one hardware adapter is available.
+    pub game_gpu: Option<String>,
+    pub game_vendor_id: Option<u32>,
     /// An AMD Radeon RX 9000 (RDNA 4) card ([`is_rdna4`]).
     pub rdna4: bool,
     pub vram_bytes: Option<usize>,
@@ -166,6 +171,108 @@ pub fn detect_amd_driver(_gpu_name: Option<&str>) -> Option<String> {
     None
 }
 
+#[cfg(any(windows, test))]
+fn parse_gpu_preference(value: &str) -> Option<u32> {
+    value.split(';').find_map(|part| {
+        let preference = part.trim().strip_prefix("GpuPreference=")?.parse().ok()?;
+        matches!(preference, 1 | 2).then_some(preference)
+    })
+}
+
+/// The configured per-executable Windows GPU preference (1: power saving, 2: high performance).
+#[cfg(windows)]
+pub fn gpu_preference(game_exe: &Path) -> Option<u32> {
+    const GPU_PREFS_KEY: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
+    let value_name = game_exe.to_string_lossy();
+    query_reg_output(&["query", GPU_PREFS_KEY, "/v", value_name.as_ref()])
+        .and_then(|out| extract_reg_value(&out, value_name.as_ref()))
+        .and_then(|value| parse_gpu_preference(&value))
+}
+
+#[cfg(not(windows))]
+pub fn gpu_preference(_game_exe: &Path) -> Option<u32> {
+    None
+}
+
+#[cfg(any(windows, test))]
+fn common_adapter_vendor(vendors: &[u32]) -> Option<u32> {
+    let first = *vendors.first()?;
+    vendors.iter().all(|vendor| *vendor == first).then_some(first)
+}
+
+#[cfg(windows)]
+fn detect_game_gpu() -> Option<(Option<String>, u32, Option<usize>)> {
+    use windows::{
+        Win32::Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
+        },
+    };
+
+    let adapters = unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut adapters = Vec::new();
+        for index in 0.. {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(adapter) => adapter,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(_) => return None,
+            };
+            let desc = adapter.GetDesc1().ok()?;
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+                adapters.push(desc);
+            }
+        }
+        adapters
+    };
+    let vendor = common_adapter_vendor(&adapters.iter().map(|adapter| adapter.VendorId).collect::<Vec<_>>())?;
+    let adapter = adapters.first()?;
+    if adapters.len() > 1 {
+        return Some((None, vendor, None));
+    }
+    let gpu = String::from_utf16_lossy(&adapter.Description)
+        .trim_end_matches('\0')
+        .to_owned();
+    Some((Some(gpu), adapter.VendorId, Some(adapter.DedicatedVideoMemory)))
+}
+
+/// Identifies the vendor only when all available adapters agree.
+#[cfg(windows)]
+pub fn detect_for_game(_game_exe: &Path) -> Hardware {
+    let mut hardware = detect();
+    if let Some((gpu, vendor_id, vram_bytes)) = detect_game_gpu() {
+        hardware.game_gpu = gpu.clone();
+        hardware.game_vendor_id = Some(vendor_id);
+        if let (Some(gpu), Some(vram_bytes)) = (gpu, vram_bytes) {
+            hardware.gpu = Some(gpu.clone());
+            hardware.vendor_id = Some(vendor_id);
+            hardware.vram_bytes = Some(vram_bytes);
+            hardware.rdna4 = is_rdna4(Some(vendor_id), Some(&gpu));
+            hardware.amd_driver = if vendor_id == 0x1002 {
+                detect_amd_driver(Some(&gpu))
+            } else {
+                None
+            };
+            hardware.amd_driver_ok = if vendor_id == 0x1002 {
+                hardware.amd_driver.as_deref().is_some_and(presets::amd_driver_meets_minimum)
+            } else {
+                true
+            };
+            let vram_gb = vram_bytes as f64 / (1u64 << 30) as f64;
+            let ram_gb = hardware.ram_bytes.unwrap_or(0) as f64 / (1u64 << 30) as f64;
+            hardware.max_preset = presets::max_unlocked_tier(vram_gb, ram_gb).id();
+        }
+    } else {
+        hardware.game_gpu = None;
+        hardware.game_vendor_id = None;
+    }
+    hardware
+}
+
+#[cfg(not(windows))]
+pub fn detect_for_game(_game_exe: &Path) -> Hardware {
+    detect()
+}
+
 #[cfg(windows)]
 pub fn detect() -> Hardware {
     use windows::{
@@ -184,7 +291,6 @@ pub fn detect() -> Hardware {
         dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
-    // DXGI fills the adapter descriptor and ntdll fills the sized version structure.
     let adapter = unsafe {
         CreateDXGIFactory1::<IDXGIFactory1>()
             .ok()
@@ -258,6 +364,8 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu,
         vendor_id,
+        game_gpu: None,
+        game_vendor_id: None,
         rdna4,
         vram_bytes,
         ram_bytes,
@@ -276,6 +384,8 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
         vendor_id: None,
+        game_gpu: None,
+        game_vendor_id: None,
         rdna4: false,
         vram_bytes: None,
         ram_bytes: None,
@@ -291,7 +401,23 @@ pub fn detect() -> Hardware {
 
 #[cfg(test)]
 mod tests {
-    use super::is_rdna4;
+    use super::{common_adapter_vendor, is_rdna4, parse_gpu_preference};
+
+    #[test]
+    fn adapter_vendor_is_unknown_for_mixed_or_missing_adapters() {
+        assert_eq!(common_adapter_vendor(&[]), None);
+        assert_eq!(common_adapter_vendor(&[0x1002]), Some(0x1002));
+        assert_eq!(common_adapter_vendor(&[0x1002, 0x1002]), Some(0x1002));
+        assert_eq!(common_adapter_vendor(&[0x1002, 0x10de]), None);
+    }
+
+    #[test]
+    fn gpu_preference_only_accepts_supported_values() {
+        assert_eq!(parse_gpu_preference("GpuPreference=1;"), Some(1));
+        assert_eq!(parse_gpu_preference("GpuPreference=2;"), Some(2));
+        assert_eq!(parse_gpu_preference("GpuPreference=0;"), None);
+        assert_eq!(parse_gpu_preference("GpuPreference=3;"), None);
+    }
 
     #[test]
     fn rdna4_is_the_rx_9000_and_r9000_series_of_amd_only() {

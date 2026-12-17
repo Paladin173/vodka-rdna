@@ -484,17 +484,13 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     })
 }
 
-fn gpu_pref_value(exe: &Path) -> Option<String> {
-    reg_value(GPU_PREFS_KEY, &exe.to_string_lossy())
-}
-
 fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
     if facts.adapters < 2 || !exe.is_file() {
         return None;
     }
     let zen5 = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::cpu::ZEN5));
     let title = if zen5 { "GPU used by vodka-znver5.exe" } else { "GPU used by vodka.exe" };
-    Some(if gpu_pref_value(exe).is_some_and(|v| v.contains("GpuPreference=2")) {
+    Some(if crate::hardware::gpu_preference(exe) == Some(2) {
         Check::new("gpupref", title, Status::Ok, "Set to High performance.")
     } else {
         Check::new(

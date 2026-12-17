@@ -126,8 +126,9 @@ fn apply_graphics_preset(
 }
 
 #[tauri::command]
-fn hardware_info() -> hardware::Hardware {
-    hardware::detect()
+fn hardware_info(larp_exe: PathBuf, cpu_optimized: bool) -> hardware::Hardware {
+    let game_exe = cpu::game_exe(&larp_exe, cpu_optimized);
+    hardware::detect_for_game(&game_exe)
 }
 
 #[tauri::command]
