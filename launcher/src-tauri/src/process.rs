@@ -522,7 +522,8 @@ fn prepare_command(
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
-    let prefer_dlss = game_vendor_id == Some(0x10de) && streamline_dir.is_some();
+    // When the game adapter is unknown, keep the original file-based Auto choice.
+    let prefer_dlss = matches!(game_vendor_id, None | Some(0x10de)) && streamline_dir.is_some();
     let xess_fg_mult = if xess_generates(
         saved_settings.get("frame_generator").map(String::as_str),
         prefer_dlss,
@@ -1602,12 +1603,17 @@ mod tests {
         };
         let settings = Values::from([("frame_generation".to_owned(), "2x".to_owned())]);
         settings::save(&config.paths.data_dir, &settings).unwrap();
-        for (vendor, xess_expected) in [(0x1002, true), (0x8086, true), (0x10de, false)] {
-            let child = prepare_command(&config, root, Kind::Play, Some(vendor)).unwrap();
+        for (vendor, xess_expected) in [
+            (Some(0x1002), true),
+            (Some(0x8086), true),
+            (Some(0x10de), false),
+            (None, false),
+        ] {
+            let child = prepare_command(&config, root, Kind::Play, vendor).unwrap();
             let uses_xess = child.get_envs().any(|(key, value)| {
                 key == "LARP_XESS_FG" && value == Some(std::ffi::OsStr::new("2"))
             });
-            assert_eq!(uses_xess, xess_expected, "GPU vendor {vendor:#x}");
+            assert_eq!(uses_xess, xess_expected, "GPU vendor {vendor:?}");
         }
     }
 

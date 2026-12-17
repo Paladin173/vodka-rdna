@@ -223,7 +223,7 @@ test('GPU refresh replaces stale hardware and clears dangerous opt-in', async ()
     setNotice: () => {},
     t: s => s,
   }
-  const refresh = launcherFunction('refreshHardware', globals)
+  const refresh = launcherFunction('detectHardware', globals)
   assert.equal(await refresh(true), true)
   assert.equal(globals.hardware.gameVendorId, null)
   assert.equal(globals.dangerousNvidiaSettingsEnabled, false)
@@ -299,7 +299,7 @@ test('a late GPU result cannot overwrite a newer detection', async () => {
     setNotice: () => {},
     t: s => s,
   }
-  const refresh = launcherFunction('refreshHardware', globals)
+  const refresh = launcherFunction('detectHardware', globals)
   const older = refresh()
   const newer = refresh()
   pending[1]({ gameVendorId: 0x1002, gameGpu: 'AMD' })
@@ -328,7 +328,7 @@ test('background detection locks NVIDIA actions until the result arrives', async
     setNotice: () => {},
     t: s => s,
   }
-  const pending = launcherFunction('refreshHardware', globals)(true)
+  const pending = launcherFunction('detectHardware', globals)(true)
   assert.equal(globals.gpuDetectionComplete, false)
   finish({ gameVendorId: 0x1002, gameGpu: 'AMD' })
   assert.equal(await pending, true)
@@ -360,7 +360,7 @@ test('a view rendered during unchanged background detection unlocks after comple
     setNotice: () => {},
     t: s => s,
   }
-  const refresh = launcherFunction('refreshHardware', globals)
+  const refresh = launcherFunction('detectHardware', globals)
   const render = launcherFunction('renderPane', globals)
   const pending = refresh(true)
   render()
@@ -460,7 +460,7 @@ test('a changed CPU option restarts an otherwise current hardware request', asyn
     setNotice: () => {},
     t: s => s,
   }
-  const refresh = launcherFunction('refreshHardware', globals)
+  const refresh = launcherFunction('detectHardware', globals)
   globals.refreshHardware = refresh
   const request = refresh(true)
   globals.config.launch.cpuOptimized = false
@@ -492,19 +492,23 @@ test('driver action refuses an unrecognized check instead of opening the wrong v
 
 function runtimeGlobals(hw, nvidiaAccess) {
   const pkg = (id, status = 'Missing') => ({ id, title: id, detail: '', folder: '', status, missing: [], mismatched: [] })
-  const source = readFileSync(sourcePath, 'utf8')
   const constant = name => {
-    const m = source.match(new RegExp(`const ${name}[^=]*= ([\\s\\S]*?)\\n(?:\\]|\\})`))
-    return runInNewContext(`(${m[1]}\n${m[0].trimEnd().slice(-1)})`)
+    const declaration = parsed.statements.filter(ts.isVariableStatement)
+      .flatMap(node => [...node.declarationList.declarations])
+      .find(node => node.name.getText(parsed) === name)
+    assert.ok(declaration?.initializer, `launcher constant ${name} is missing`)
+    return runInNewContext(`(${declaration.initializer.getText(parsed)})`)
   }
   const globals = {
     hardware: hw,
+    hardwareRefresh: undefined,
+    gpuDetectionComplete: true,
     RUNTIME_CATEGORY_ORDER: constant('RUNTIME_CATEGORY_ORDER'),
     RUNTIME_CATEGORIES: constant('RUNTIME_CATEGORIES'),
-    NVIDIA_RUNTIME_IDS: new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg']),
-    CORE_RUNTIME_IDS: new Set(['shaders', 'agility', 'sdl', 'fsr']),
+    NVIDIA_RUNTIME_IDS: constant('NVIDIA_RUNTIME_IDS'),
+    CORE_RUNTIME_IDS: constant('CORE_RUNTIME_IDS'),
     canUseNvidiaOnlySettings: () => nvidiaAccess,
-    packages: ['shaders', 'agility', 'sdl', 'dlss', 'dlss-rr', 'fsr', 'xess', 'streamline', 'mfg'].map(id =>
+    packages: ['shaders', 'agility', 'sdl', 'dlss', 'dlss-rr', 'dlss-int8', 'fsr', 'xess', 'streamline', 'mfg'].map(id =>
       pkg(id, id === 'agility' ? 'Verified' : 'Missing')),
     larpRootDir: () => 'C:\\Game',
     runtimeHighlights: {},
@@ -517,7 +521,11 @@ function runtimeGlobals(hw, nvidiaAccess) {
     t: s => s,
     icons: { download: '', upload: '', folder: '', refresh: '', copy: '' },
   }
-  for (const name of ['isNvidiaGpu', 'runtimeCategory', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'canInstallRuntime', 'checkRuntimeAvailability', 'canInstallDlssFg', 'coreRuntimes']) {
+  for (const name of [
+    'isNvidiaGpu', 'isAmdGpu', 'isIntelGpu', 'hasKnownGameGpu', 'wantsXessRuntime',
+    'runtimeCategory', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'canInstallRuntime',
+    'checkRuntimeAvailability', 'canInstallDlssFg', 'coreRuntimes', 'refreshHardware', 'waitForHardwareRefresh',
+  ]) {
     globals[name] = launcherFunction(name, globals)
   }
   return globals
@@ -537,7 +545,7 @@ test('runtimes keep vendor sections without hiding cross-vendor packages', () =>
     assert.deepEqual(sections(html), ['required', 'amd', 'intel'])
     assert.match(html, /data-runtime="fsr" data-unavailable="false">/)
     assert.match(html, /data-runtime="xess" data-unavailable="false">/)
-    assert.doesNotMatch(html, /data-runtime="(dlss|dlss-rr|streamline|mfg)"/)
+    assert.doesNotMatch(html, /data-runtime="(dlss|dlss-rr|dlss-int8|streamline|mfg)"/)
     assert.match(html, /Install All Missing \(3\)/)
   }
 
@@ -592,7 +600,7 @@ test('Install All includes FidelityFX on NVIDIA, and XeSS remains a separate ins
   assert.deepEqual(calls, [['install_runtimes', null], ['install_runtimes', 'xess']])
 })
 
-test('Play and Settings offer XeSS installation for automatic frame generation on AMD', () => {
+test('Play and Settings offer XeSS installation when Auto selects it or it is chosen explicitly', () => {
   const g = runtimeGlobals({ gameVendorId: 0x1002, intelAdapterPresent: false }, false)
   Object.assign(g, {
     runtimesChecked: true,
@@ -602,10 +610,18 @@ test('Play and Settings offer XeSS installation for automatic frame generation o
     isBusyProcess: () => false,
     updateInstalling: false,
   })
-  g.effectiveFrameGenerator = launcherFunction('effectiveFrameGenerator', g)
-  for (const name of ['renderXessBannerOnPlay', 'renderDlssRuntimeCallouts']) {
-    assert.match(launcherFunction(name, g)(), /data-runtime="xess" data-unavailable="false">/)
+  const views = ['renderXessBannerOnPlay', 'renderDlssRuntimeCallouts'].map(name => launcherFunction(name, g))
+  const install = /data-runtime="xess" data-unavailable="false">/
+  for (const render of views) assert.match(render(), install)
+
+  g.hardware = { gameVendorId: null, nvidiaAdapterPresent: true }
+  for (const render of views) assert.doesNotMatch(render(), install)
+
+  g.settingValue = key => {
+    if (key === 'frame_generator') return 'xess'
+    return key === 'frame_generation' ? '2x' : 'default'
   }
+  for (const render of views) assert.match(render(), install)
 })
 test('DLSS FG install is not offered on an AMD-only PC even with the NVIDIA opt-in', async () => {
   const g = runtimeGlobals({ gameVendorId: 0x1002, amdAdapterPresent: true, intelAdapterPresent: false, nvidiaAdapterPresent: false }, true)
@@ -623,7 +639,7 @@ test('DLSS FG install is not offered on an AMD-only PC even with the NVIDIA opt-
   assert.equal(invoked, 0)
 })
 
-test('NVIDIA import stops if the adapter disappears while choosing files', async () => {
+test('NVIDIA import refreshes adapter presence after choosing files', async () => {
   const g = runtimeGlobals({ gameVendorId: 0x10de, nvidiaAdapterPresent: true }, true)
   const calls = []
   const notices = []
@@ -636,15 +652,51 @@ test('NVIDIA import stops if the adapter disappears while choosing files', async
     setNotice: (msg, error) => { if (error) notices.push(msg) },
     updateChrome: () => {},
     drawRuntimeProgress: () => {},
-    open: async () => {
+    open: async () => ['MFGUnlocker.dll'],
+    detectHardware: async () => {
       g.hardware.gameVendorId = 0x1002
       g.hardware.nvidiaAdapterPresent = false
-      return ['MFGUnlocker.dll']
+      return true
     },
   })
   await launcherFunction('runRuntimeAction', g)('import', 'mfg')
   assert.deepEqual(calls, [])
   assert.match(notices.at(-1), /GPU that is not installed/)
+})
+
+test('DLSS FG install continues when a pending refresh confirms the same GPU', async () => {
+  const g = runtimeGlobals({ gameVendorId: 0x10de, nvidiaAdapterPresent: true }, true)
+  let detected
+  const calls = []
+  Object.assign(g, {
+    runtimeRequest: 0,
+    gpuDetectionComplete: true,
+    tab: 'Console',
+    isBusyProcess: () => false,
+    canUseNvidiaOnlySettings: () => g.gpuDetectionComplete,
+    invoke: async (cmd, args) => {
+      calls.push(args.id)
+      if (args.id === 'streamline') {
+        g.gpuDetectionComplete = false
+        g.hardwareRefresh = new Promise(resolve => {
+          detected = () => {
+            g.gpuDetectionComplete = true
+            resolve(true)
+          }
+        })
+      }
+      return g.packages
+    },
+    setNotice: () => {},
+    updateChrome: () => {},
+    drawRuntimeProgress: () => {},
+  })
+  const install = launcherFunction('installRuntimeIds', g)(['streamline', 'mfg'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['streamline'])
+  detected()
+  assert.equal(await install, true)
+  assert.deepEqual(calls, ['streamline', 'mfg'])
 })
 
 test('DLSS FG install stops before the next package if NVIDIA permission is lost', async () => {
@@ -684,7 +736,7 @@ test('a failed hardware refresh removes NVIDIA runtime rows', async () => {
     updateChrome: () => {},
     config: { ...g.config, launch: { cpuOptimized: false } },
   })
-  assert.equal(await launcherFunction('refreshHardware', g)(), false)
+  assert.equal(await launcherFunction('detectHardware', g)(), false)
   assert.doesNotMatch(html, /data-runtime-category="nvidia"/)
   assert.match(html, /data-runtime="xess"/)
 })

@@ -145,6 +145,7 @@ let hardware: Hardware | undefined
 let gpuDetectionComplete = false
 let gpuViewRenderedDuringDetection = false
 let hardwareRequest = 0
+let hardwareRefresh: Promise<boolean> | undefined
 let initialSettingsLoaded = false
 let settingsLoadFailure: string | undefined
 let presets: TierSpec[] = []
@@ -449,11 +450,19 @@ function isIntelGpu(): boolean {
   return Boolean(hardware?.gameGpu && /\bintel\b|\barc\b/i.test(hardware.gameGpu))
 }
 
-/** The frame generator a launch uses: Auto is DLSS on NVIDIA, else XeSS (FSR when XeSS's files are missing). */
+/** Preferred frame generator for the controls before runtime availability is considered. */
 function effectiveFrameGenerator(): string {
   const gen = settingValue('frame_generator')
   if (gen !== 'default') return gen
   return isNvidiaGpu() ? 'dlss' : 'xess'
+}
+
+function wantsXessRuntime(): boolean {
+  if (settingValue('upscaler') === 'xess') return true
+  const fg = settingValue('frame_generation')
+  if (fg === 'default' || fg === 'off') return false
+  const gen = settingValue('frame_generator')
+  return gen === 'xess' || (gen === 'default' && hasKnownGameGpu() && !isNvidiaGpu())
 }
 
 function frameGenerationOptions(): SegmentedOption[] {
@@ -1651,13 +1660,7 @@ function renderMfgBannerOnPlay(): string {
 }
 
 function renderXessBannerOnPlay(): string {
-  if (!runtimesChecked) return ''
-  const up = settingValue('upscaler')
-  const fg = settingValue('frame_generation')
-  const fgActive = fg !== 'default' && fg !== 'off'
-  const gen = effectiveFrameGenerator()
-  const wantsXess = up === 'xess' || (fgActive && gen === 'xess')
-  if (!wantsXess || !isRuntimeOffered('xess')) return ''
+  if (!runtimesChecked || !wantsXessRuntime() || !isRuntimeOffered('xess')) return ''
   const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')
   if (!missing) return ''
   const unavailable = !config.paths.larpExe
@@ -2180,11 +2183,8 @@ function renderUpscalingCallout(): string {
 function renderDlssRuntimeCallouts(): string {
   if (!runtimesChecked) return ''
   const dlssAvailable = !getFieldDimState('dlssInt8').disabled
-  const fg = settingValue('frame_generation')
-  const fgActive = fg !== 'default' && fg !== 'off'
-  const wantsXess = settingValue('upscaler') === 'xess' || (fgActive && effectiveFrameGenerator() === 'xess')
   const features = [
-    { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
+    { enabled: wantsXessRuntime(), id: 'xess', label: 'Intel XeSS 3.0.2' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
     { enabled: dlssAvailable && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
   ]
@@ -4086,7 +4086,21 @@ async function refreshReady(): Promise<void> {
   }
 }
 
-async function refreshHardware(background = false): Promise<boolean> {
+function refreshHardware(background = false): Promise<boolean> {
+  hardwareRefresh = detectHardware(background)
+  return hardwareRefresh
+}
+
+async function waitForHardwareRefresh(): Promise<boolean> {
+  while (hardwareRefresh) {
+    const request = hardwareRefresh
+    const ok = await request
+    if (hardwareRefresh === request) return ok
+  }
+  return false
+}
+
+async function detectHardware(background: boolean): Promise<boolean> {
   const request = ++hardwareRequest
   const larpExe = config.paths.larpExe
   const cpuOptimized = config.launch.cpuOptimized
@@ -4435,6 +4449,7 @@ async function installRuntimeIds(ids: string[]): Promise<boolean> {
   try {
     const larpExe = config.paths.larpExe
     for (const id of ids) {
+      if (NVIDIA_RUNTIME_IDS.has(id) && !gpuDetectionComplete && !(await waitForHardwareRefresh())) return false
       if (!checkRuntimeAvailability(id)) return false
       runtimeProgress = { id, message: `Installing ${id}…`, bytes: 0, total: null }
       updateChrome()
@@ -4477,8 +4492,10 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     })
     files = Array.isArray(selection) ? selection : selection ? [selection] : []
     if (!files.length || runtimeBusy || isBusyProcess()) return
-    // Closing the native picker can trigger a GPU refresh as the launcher regains focus.
-    if (packageId && NVIDIA_RUNTIME_IDS.has(packageId) && !gpuDetectionComplete && !(await refreshHardware())) return
+    if (packageId && NVIDIA_RUNTIME_IDS.has(packageId)) {
+      void refreshHardware()
+      if (!(await waitForHardwareRefresh())) return
+    }
     if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !checkRuntimeAvailability(packageId)) return
   }
 
@@ -5853,7 +5870,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
-    if (!starting) void refreshHardware()
+    if (!starting && gpuDetectionComplete) void refreshHardware()
   })
 
   window.setInterval(() => {
