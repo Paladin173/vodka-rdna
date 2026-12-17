@@ -280,6 +280,75 @@ test('a view rendered during unchanged background detection unlocks after comple
   assert.equal(pane.innerHTML, 'enabled')
 })
 
+test('settings refresh preserves unsubmitted custom environment inputs', () => {
+  class Input {
+    constructor(id, value) { this.id = id; this.value = value; this.dataset = {} }
+    focus() { globals.document.activeElement = this }
+    setSelectionRange(start, end, direction) {
+      this.selectionStart = start
+      this.selectionEnd = end
+      this.selectionDirection = direction
+    }
+  }
+  let elements = {
+    'custom-env-key': new Input('custom-env-key', 'LARP_TEST'),
+    'custom-env-val': new Input('custom-env-val', 'some value'),
+  }
+  elements['custom-env-key'].setSelectionRange(2, 5, 'forward')
+  const globals = {
+    tab: 'Settings',
+    HTMLElement: Input,
+    HTMLInputElement: Input,
+    document: { activeElement: elements['custom-env-key'] },
+    el: id => elements[id],
+    drawSettingsTabContent: () => {
+      elements = {
+        'custom-env-key': new Input('custom-env-key', ''),
+        'custom-env-val': new Input('custom-env-val', ''),
+      }
+    },
+  }
+  launcherFunction('refreshSettingsViewPreservingFocus', globals)()
+  assert.equal(elements['custom-env-key'].value, 'LARP_TEST')
+  assert.equal(elements['custom-env-val'].value, 'some value')
+  assert.equal(globals.document.activeElement, elements['custom-env-key'])
+  assert.equal(elements['custom-env-key'].selectionStart, 2)
+  assert.equal(elements['custom-env-key'].selectionEnd, 5)
+})
+
+test('a changed CPU option restarts an otherwise current hardware request', async () => {
+  const pending = []
+  const globals = {
+    hardwareRequest: 0,
+    gpuViewRenderedDuringDetection: false,
+    config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
+    gpuDetectionComplete: true,
+    dangerousNvidiaSettingsEnabled: false,
+    hardware: { gameVendorId: 0x10de, gameGpu: 'NVIDIA' },
+    invoke: (_command, args) => new Promise(resolve => pending.push({ resolve, args })),
+    tab: 'Play',
+    updateChrome: () => {},
+    updateFactsBar: () => {},
+    updateQuickGraphics: () => {},
+    hasKnownGameGpu: () => true,
+    settingsLoadFailure: undefined,
+    setNotice: () => {},
+    t: s => s,
+  }
+  const refresh = launcherFunction('refreshHardware', globals)
+  globals.refreshHardware = refresh
+  const request = refresh(true)
+  globals.config.launch.cpuOptimized = false
+  pending[0].resolve({ gameVendorId: 0x10de, gameGpu: 'NVIDIA' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(pending.length, 2)
+  assert.equal(pending[1].args.cpuOptimized, false)
+  pending[1].resolve({ gameVendorId: 0x1002, gameGpu: 'AMD' })
+  assert.equal(await request, true)
+  assert.equal(globals.gpuDetectionComplete, true)
+  assert.equal(globals.hardware.gameVendorId, 0x1002)
+})
+
 test('driver action refuses an unrecognized check instead of opening the wrong vendor', async () => {
   let opened = false
   const globals = {

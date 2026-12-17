@@ -3068,7 +3068,21 @@ function refreshSettingsViewPreservingFocus(): void {
       ? activeEl.id || activeEl.dataset.segKey || activeEl.dataset.option || activeEl.dataset.setting
       : undefined
   const activeSegVal = activeEl instanceof HTMLElement ? activeEl.dataset.segValue : undefined
+  const customEnvInputs = ['custom-env-key', 'custom-env-val'].map(id => ({
+    id,
+    value: el<HTMLInputElement>(id)?.value,
+  }))
+  const activeCustomInput = activeEl instanceof HTMLInputElement && customEnvInputs.some(input => input.id === activeEl.id)
+    ? activeEl
+    : undefined
+  const selectionStart = activeCustomInput?.selectionStart
+  const selectionEnd = activeCustomInput?.selectionEnd
+  const selectionDirection = activeCustomInput?.selectionDirection
   drawSettingsTabContent()
+  for (const { id, value } of customEnvInputs) {
+    const input = el<HTMLInputElement>(id)
+    if (input && value !== undefined) input.value = value
+  }
   if (activeKey) {
     const nextFocus = activeSegVal
       ? document.querySelector<HTMLElement>(
@@ -3076,6 +3090,9 @@ function refreshSettingsViewPreservingFocus(): void {
         )
       : el(activeKey)
     nextFocus?.focus({ preventScroll: true })
+    if (activeCustomInput && nextFocus instanceof HTMLInputElement && selectionStart != null && selectionEnd != null) {
+      nextFocus.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined)
+    }
   }
 }
 
@@ -3968,9 +3985,8 @@ async function refreshHardware(background = false): Promise<boolean> {
   updateChrome()
   try {
     const result = await invoke<Hardware>('hardware_info', { larpExe, cpuOptimized })
-    if (request !== hardwareRequest || larpExe !== config.paths.larpExe || cpuOptimized !== config.launch.cpuOptimized) {
-      return false
-    }
+    if (request !== hardwareRequest) return false
+    if (larpExe !== config.paths.larpExe || cpuOptimized !== config.launch.cpuOptimized) return refreshHardware(background)
     const changed = JSON.stringify(hardware) !== JSON.stringify(result)
     if (hardware?.gameVendorId !== result.gameVendorId || hardware?.gameGpu !== result.gameGpu) {
       dangerousNvidiaSettingsEnabled = false
