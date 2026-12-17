@@ -282,7 +282,7 @@ test('a view rendered during unchanged background detection unlocks after comple
 
 test('settings refresh preserves unsubmitted custom environment inputs', () => {
   class Input {
-    constructor(id, value) { this.id = id; this.value = value; this.dataset = {} }
+    constructor(id, value) { this.id = id; this.type = 'text'; this.value = value; this.dataset = {} }
     focus() { globals.document.activeElement = this }
     setSelectionRange(start, end, direction) {
       this.selectionStart = start
@@ -299,6 +299,7 @@ test('settings refresh preserves unsubmitted custom environment inputs', () => {
     tab: 'Settings',
     HTMLElement: Input,
     HTMLInputElement: Input,
+    HTMLTextAreaElement: class {},
     document: { activeElement: elements['custom-env-key'] },
     el: id => elements[id],
     drawSettingsTabContent: () => {
@@ -314,6 +315,40 @@ test('settings refresh preserves unsubmitted custom environment inputs', () => {
   assert.equal(globals.document.activeElement, elements['custom-env-key'])
   assert.equal(elements['custom-env-key'].selectionStart, 2)
   assert.equal(elements['custom-env-key'].selectionEnd, 5)
+})
+
+test('settings refresh preserves an active uncommitted path or existing environment value', () => {
+  for (const kind of ['path', 'env']) {
+    class Input {
+      constructor(value) {
+        this.id = kind === 'path' ? 'path-larpExe' : ''
+        this.dataset = kind === 'path' ? { path: 'larpExe' } : { envVal: 'LARP_TEST' }
+        this.type = 'text'
+        this.value = value
+        this.selectionStart = 2
+        this.selectionEnd = 4
+        this.selectionDirection = 'forward'
+      }
+      focus() { globals.document.activeElement = this }
+      setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end }
+    }
+    let active = new Input('edited value')
+    const globals = {
+      tab: 'Settings',
+      HTMLElement: Input,
+      HTMLInputElement: Input,
+      HTMLTextAreaElement: class {},
+      CSS: { escape: s => s },
+      document: { activeElement: active, querySelector: () => active },
+      el: id => id === 'path-larpExe' ? active : undefined,
+      drawSettingsTabContent: () => { active = new Input('saved value') },
+    }
+    launcherFunction('refreshSettingsViewPreservingFocus', globals)()
+    assert.equal(active.value, 'edited value', kind)
+    assert.equal(globals.document.activeElement, active, kind)
+    assert.equal(active.selectionStart, 2, kind)
+    assert.equal(active.selectionEnd, 4, kind)
+  }
 })
 
 test('a changed CPU option restarts an otherwise current hardware request', async () => {

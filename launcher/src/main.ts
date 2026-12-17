@@ -3068,29 +3068,39 @@ function refreshSettingsViewPreservingFocus(): void {
       ? activeEl.id || activeEl.dataset.segKey || activeEl.dataset.option || activeEl.dataset.setting
       : undefined
   const activeSegVal = activeEl instanceof HTMLElement ? activeEl.dataset.segValue : undefined
+  const activeEnvVal = activeEl instanceof HTMLElement ? activeEl.dataset.envVal : undefined
   const customEnvInputs = ['custom-env-key', 'custom-env-val'].map(id => ({
     id,
     value: el<HTMLInputElement>(id)?.value,
   }))
-  const activeCustomInput = activeEl instanceof HTMLInputElement && customEnvInputs.some(input => input.id === activeEl.id)
+  const activeTextInput =
+    activeEl instanceof HTMLTextAreaElement ||
+    (activeEl instanceof HTMLInputElement && ['text', 'search', 'url', 'tel', 'password'].includes(activeEl.type))
     ? activeEl
     : undefined
-  const selectionStart = activeCustomInput?.selectionStart
-  const selectionEnd = activeCustomInput?.selectionEnd
-  const selectionDirection = activeCustomInput?.selectionDirection
+  const activeValue = activeTextInput?.value
+  const selectionStart = activeTextInput?.selectionStart
+  const selectionEnd = activeTextInput?.selectionEnd
+  const selectionDirection = activeTextInput?.selectionDirection
   drawSettingsTabContent()
   for (const { id, value } of customEnvInputs) {
     const input = el<HTMLInputElement>(id)
     if (input && value !== undefined) input.value = value
   }
-  if (activeKey) {
-    const nextFocus = activeSegVal
+  if (activeKey || activeEnvVal !== undefined) {
+    const nextFocus = activeEnvVal !== undefined
+      ? document.querySelector<HTMLElement>(`input[data-env-val="${CSS.escape(activeEnvVal)}"]`)
+      : activeKey && activeSegVal
       ? document.querySelector<HTMLElement>(
           `button[data-seg-key="${CSS.escape(activeKey)}"][data-seg-value="${CSS.escape(activeSegVal)}"]`,
         )
-      : el(activeKey)
+      : activeKey ? el(activeKey) : undefined
+    if (activeValue !== undefined && (nextFocus instanceof HTMLInputElement || nextFocus instanceof HTMLTextAreaElement)) {
+      nextFocus.value = activeValue
+    }
     nextFocus?.focus({ preventScroll: true })
-    if (activeCustomInput && nextFocus instanceof HTMLInputElement && selectionStart != null && selectionEnd != null) {
+    if (activeTextInput && (nextFocus instanceof HTMLInputElement || nextFocus instanceof HTMLTextAreaElement) &&
+      selectionStart != null && selectionEnd != null) {
       nextFocus.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined)
     }
   }
@@ -5864,9 +5874,9 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA-RDNA, based on VODKA by skuza">
+          <div class="wordmark" data-tauri-drag-region aria-label="VODKA-RDNA, based on VODKA by skuza and VGLALALA">
             <span class="wordmark-name" data-tauri-drag-region>VODKA-RDNA</span>
-            <span class="wordmark-by" data-tauri-drag-region>based on VODKA by skuza</span>
+            <span class="wordmark-by" data-tauri-drag-region>based on VODKA by skuza and VGLALALA</span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
