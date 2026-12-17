@@ -454,7 +454,10 @@ function isIntelGpu(): boolean {
 function effectiveFrameGenerator(): string {
   const gen = settingValue('frame_generator')
   if (gen !== 'default') return gen
-  return isNvidiaGpu() ? 'dlss' : 'xess'
+  if (isNvidiaGpu()) return 'dlss'
+  // Mirror the launch rule: with the game GPU unknown, Auto stays DLSS when Streamline is installed.
+  if (!hasKnownGameGpu() && dlssFgStackState().streamlineReady) return 'dlss'
+  return 'xess'
 }
 
 function wantsXessRuntime(): boolean {
@@ -550,7 +553,6 @@ const LOCKED_GRAPHICS_KEYS = new Set<string>([
   ...worldFields,
   ...upscalingTabFields,
   ...upscalingNvidiaFields,
-  ...advancedNvidiaFields.filter(key => key !== 'mfgUnlocker'),
   ...advancedEngineFields,
 ])
 

@@ -955,7 +955,7 @@ impl Runner {
             if safe_start {
                 output.note("Safe start runs once with frame generation and Anti-Lag off. GPU crash diagnostics use automatic breadcrumbs and page faults unless overridden. Your saved settings are unchanged.");
             }
-            let result = runner.run(first, &config, &root, &recompile_marker, &mut output);
+            let result = runner.run(first, &config, &root, &recompile_marker, game_vendor_id, &mut output);
             let mut safe_next = false;
             if !runner.active.lock().unwrap().cancelled {
                 if let Ok(report) = &result {
@@ -1042,6 +1042,7 @@ impl Runner {
         config: &Config,
         root: &Path,
         recompile_marker: &Path,
+        game_vendor_id: Option<u32>,
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
@@ -1058,6 +1059,7 @@ impl Runner {
                         root,
                         recompile_marker,
                         update_recompile,
+                        game_vendor_id,
                         output,
                     )?;
                 }
@@ -1085,7 +1087,7 @@ impl Runner {
         {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
             if run_nvprofile_elevated(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root) {
-                let mut recheck = prepare_command(config, root, kind, None)?;
+                let mut recheck = prepare_command(config, root, kind, game_vendor_id)?;
                 recheck.arg("nvprofile");
                 return self.execute(recheck, output, false);
             }
@@ -1099,7 +1101,7 @@ impl Runner {
             output.status.total = None;
             output.message("Translating shaders in compatibility mode");
             output.note("This LARP build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.");
-            let mut fallback = prepare_command(config, root, kind, None)?;
+            let mut fallback = prepare_command(config, root, kind, game_vendor_id)?;
             fallback
                 .arg("translate")
                 .arg(&config.paths.game_dir)
@@ -1126,6 +1128,7 @@ impl Runner {
         root: &Path,
         recompile_marker: &Path,
         update_recompile: bool,
+        game_vendor_id: Option<u32>,
         output: &mut Output,
     ) -> Result<()> {
         if update_recompile {
@@ -1137,7 +1140,7 @@ impl Runner {
             output.status.kind = Kind::Shaders;
             output.message("First start: preparing shaders");
         }
-        let mut prepare = prepare_command(config, root, Kind::Shaders, None)?;
+        let mut prepare = prepare_command(config, root, Kind::Shaders, game_vendor_id)?;
         prepare
             .arg("prepare-shaders")
             .arg(&config.paths.game_dir)

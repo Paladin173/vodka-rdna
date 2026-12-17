@@ -304,13 +304,19 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
         (adapters, preferred)
     };
     let vendors: Vec<_> = adapters.iter().map(|adapter| adapter.VendorId).collect();
-    let selected = preferred_adapter
-        .as_ref()
-        .or_else(|| (adapters.len() == 1).then(|| &adapters[0]));
     let vendor_id = resolve_game_vendor(
         &vendors,
         preference.and_then(|_| preferred_adapter.as_ref().map(|adapter| adapter.VendorId)),
     );
+    // With no explicit preference but one vendor across every adapter (for example an AMD iGPU
+    // plus an AMD dGPU), report the adapter with the most dedicated memory so the name, VRAM and
+    // preset tier describe a real game GPU instead of staying at the primary adapter's values.
+    let selected = preferred_adapter.as_ref().or_else(|| {
+        adapters
+            .iter()
+            .filter(|adapter| Some(adapter.VendorId) == vendor_id)
+            .max_by_key(|adapter| adapter.DedicatedVideoMemory)
+    });
     let gpu = selected.map(|adapter| {
         String::from_utf16_lossy(&adapter.Description)
             .trim_end_matches('\0')
