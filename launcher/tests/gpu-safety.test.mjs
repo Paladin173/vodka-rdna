@@ -39,6 +39,7 @@ test('locked NVIDIA settings retain a usable clear control', () => {
 
 test('explicit DLSS action honors the AMD opt-in without changing recommended AMD preset', () => {
   const globals = {
+    gpuDetectionComplete: true,
     isNvidiaGpu: () => false,
     canUseNvidiaOnlySettings: () => true,
     config: { launch: { useMfgUnlocker: false } },
@@ -57,6 +58,26 @@ test('explicit DLSS action honors the AMD opt-in without changing recommended AM
   globals.pendingSettingWrites = {}
   apply()
   assert.equal(globals.pendingSettingWrites.upscaler, 'fsr')
+})
+
+test('a stale recommendation cannot apply a preset while GPU detection is pending', () => {
+  let saved = false
+  const globals = {
+    gpuDetectionComplete: false,
+    isNvidiaGpu: () => true,
+    canUseNvidiaOnlySettings: () => false,
+    config: { launch: { useMfgUnlocker: false } },
+    pendingSettingWrites: {},
+    values: {},
+    saveConfig: async () => { saved = true },
+    flushSettingWrites: async () => { saved = true },
+    refreshSettingsViewPreservingFocus: () => {},
+    setNotice: () => {},
+    t: s => s,
+  }
+  launcherFunction('applyBestPreset', globals)()
+  assert.equal(saved, false)
+  assert.equal(globals.config.launch.useMfgUnlocker, false)
 })
 
 test('a stale segmented control cannot enable NVIDIA settings but can clear them', () => {
@@ -203,6 +224,7 @@ test('driver action refuses an unrecognized check instead of opening the wrong v
     tab: 'Play',
     setupChecks: [{ id: 'driver', title: 'Unknown driver' }],
     setupResults: {},
+    hardware: { gameVendorId: null },
     invoke: async () => { opened = true },
     t: s => s,
   }

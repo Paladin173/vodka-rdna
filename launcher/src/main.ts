@@ -4438,6 +4438,10 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
 }
 
 function applyBestPreset(forceDlss = false): void {
+  if (!gpuDetectionComplete) {
+    setNotice(t('Waiting for GPU detection and game settings to load.'), true)
+    return
+  }
   if (forceDlss && !canUseNvidiaOnlySettings()) {
     setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
     return
