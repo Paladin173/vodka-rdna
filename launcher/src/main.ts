@@ -143,6 +143,7 @@ let config: Config
 let tab: Tab = 'Play'
 let hardware: Hardware | undefined
 let gpuDetectionComplete = false
+let gpuViewRenderedDuringDetection = false
 let hardwareRequest = 0
 let hardwarePollPending = false
 let initialSettingsLoaded = false
@@ -1648,7 +1649,10 @@ function renderQuickGraphicsInner(): string {
 
 function updateQuickGraphics(): void {
   const host = el('quick-graphics-body')
-  if (host) host.innerHTML = renderQuickGraphicsInner()
+  if (host) {
+    if (!gpuDetectionComplete) gpuViewRenderedDuringDetection = true
+    host.innerHTML = renderQuickGraphicsInner()
+  }
   updateChrome()
 }
 
@@ -2761,6 +2765,7 @@ function renderKeybindsTab(): string {
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
+  if (!gpuDetectionComplete) gpuViewRenderedDuringDetection = true
 
   // Update underline tabs active state
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')) {
@@ -3856,6 +3861,7 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
+  if (tab === 'Play' && !gpuDetectionComplete) gpuViewRenderedDuringDetection = true
 
   canvas.classList.toggle('is-console', tab === 'Console')
   pane.setAttribute('aria-labelledby', 'tab-' + tab)
@@ -3971,7 +3977,8 @@ async function refreshHardware(background = false): Promise<boolean> {
     }
     hardware = result
     gpuDetectionComplete = true
-    if (changed || !background) {
+    if (changed || !background || gpuViewRenderedDuringDetection) {
+      gpuViewRenderedDuringDetection = false
       if (tab === 'Play') {
         updateFactsBar()
         updateQuickGraphics()
@@ -3993,6 +4000,7 @@ async function refreshHardware(background = false): Promise<boolean> {
     hardware = undefined
     dangerousNvidiaSettingsEnabled = false
     gpuDetectionComplete = true
+    gpuViewRenderedDuringDetection = false
     if (!settingsLoadFailure) {
       setNotice(
         `${String(error)}\n${t('Could not identify the active game GPU. NVIDIA-only settings remain locked.')} ${t('Saved NVIDIA settings are not changed and may still apply to the game.')}`,

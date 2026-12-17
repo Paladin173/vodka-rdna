@@ -118,6 +118,7 @@ test('driver action uses the vendor of the PC Setup check, not the unverified ga
 test('GPU refresh replaces stale hardware and clears dangerous opt-in', async () => {
   const globals = {
     hardwareRequest: 0,
+    gpuViewRenderedDuringDetection: false,
     config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
     gpuDetectionComplete: true,
     dangerousNvidiaSettingsEnabled: true,
@@ -193,6 +194,7 @@ test('a late GPU result cannot overwrite a newer detection', async () => {
   const pending = []
   const globals = {
     hardwareRequest: 0,
+    gpuViewRenderedDuringDetection: false,
     config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
     gpuDetectionComplete: true,
     dangerousNvidiaSettingsEnabled: false,
@@ -221,6 +223,7 @@ test('background detection locks NVIDIA actions until the result arrives', async
   let finish
   const globals = {
     hardwareRequest: 0,
+    gpuViewRenderedDuringDetection: false,
     config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
     gpuDetectionComplete: true,
     dangerousNvidiaSettingsEnabled: false,
@@ -241,6 +244,40 @@ test('background detection locks NVIDIA actions until the result arrives', async
   assert.equal(await pending, true)
   assert.equal(globals.gpuDetectionComplete, true)
   assert.equal(globals.hardware.gameVendorId, 0x1002)
+})
+
+test('a view rendered during unchanged background detection unlocks after completion', async () => {
+  let finish
+  const pane = { innerHTML: '', setAttribute: () => {} }
+  const canvas = { classList: { toggle: () => {} } }
+  const gpu = { gameVendorId: 0x10de, gameGpu: 'NVIDIA' }
+  const globals = {
+    hardwareRequest: 0,
+    config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
+    gpuDetectionComplete: true,
+    gpuViewRenderedDuringDetection: false,
+    dangerousNvidiaSettingsEnabled: false,
+    hardware: gpu,
+    invoke: () => new Promise(resolve => { finish = resolve }),
+    tab: 'Play',
+    el: id => id === 'pane' ? pane : canvas,
+    renderPlay: () => globals.gpuDetectionComplete ? 'enabled' : 'disabled',
+    updateChrome: () => {},
+    updateFactsBar: () => {},
+    updateQuickGraphics: () => { pane.innerHTML = globals.renderPlay() },
+    hasKnownGameGpu: () => true,
+    settingsLoadFailure: undefined,
+    setNotice: () => {},
+    t: s => s,
+  }
+  const refresh = launcherFunction('refreshHardware', globals)
+  const render = launcherFunction('renderPane', globals)
+  const pending = refresh(true)
+  render()
+  assert.equal(pane.innerHTML, 'disabled')
+  finish(gpu)
+  assert.equal(await pending, true)
+  assert.equal(pane.innerHTML, 'enabled')
 })
 
 test('driver action refuses an unrecognized check instead of opening the wrong vendor', async () => {
