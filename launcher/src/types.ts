@@ -184,6 +184,8 @@ export interface Hardware {
   vendorId: number | null
   gameGpu: string | null
   gameVendorId: number | null
+  amdAdapterPresent: boolean
+  nvidiaAdapterPresent: boolean
   /** An AMD RX 9000 (RDNA 4) card: the memory tuning is on by default. */
   rdna4: boolean
   vramBytes: number | null
@@ -291,6 +293,7 @@ export interface SetupCheck {
   status: 'ok' | 'warn' | 'bad' | 'info'
   detail: string
   fix?: string | null
+  fixLink?: 'amd-driver' | 'nvidia-driver' | null
   admin: boolean
   reboot: boolean
 }

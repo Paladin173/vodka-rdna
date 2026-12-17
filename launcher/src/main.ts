@@ -145,7 +145,6 @@ let hardware: Hardware | undefined
 let gpuDetectionComplete = false
 let gpuViewRenderedDuringDetection = false
 let hardwareRequest = 0
-let hardwarePollPending = false
 let initialSettingsLoaded = false
 let settingsLoadFailure: string | undefined
 let presets: TierSpec[] = []
@@ -348,13 +347,29 @@ function isAmdGpu(): boolean {
 }
 
 function canUseNvidiaOnlySettings(): boolean {
-  return gpuDetectionComplete && (isNvidiaGpu() || (isAmdGpu() && dangerousNvidiaSettingsEnabled))
+  return gpuDetectionComplete && (isNvidiaGpu() || (canOfferNvidiaOptIn() && dangerousNvidiaSettingsEnabled))
+}
+
+function canOfferNvidiaOptIn(): boolean {
+  return isAmdGpu() || hardware?.nvidiaAdapterPresent === true
 }
 
 function hasKnownGameGpu(): boolean {
   const vendorId = hardware?.gameVendorId
   if (vendorId != null) return vendorId === 0x10de || vendorId === 0x1002 || vendorId === 0x8086
   return isNvidiaGpu() || isAmdGpu() || isIntelGpu()
+}
+
+function hasEnabledNvidiaOnlySettings(): boolean {
+  if (
+    config.launch.useMfgUnlocker ||
+    isNvidiaOnlySettingActivation('dlssInt8', String(config.launch.dlssInt8))
+  ) {
+    return true
+  }
+  return Object.entries({ ...values, ...pendingSettingWrites }).some(
+    ([key, value]) => typeof value === 'string' && isNvidiaOnlySettingActivation(key, value),
+  )
 }
 
 function isGpuSafetyReady(): boolean {
@@ -466,8 +481,8 @@ const LOCKED_GRAPHICS_KEYS = new Set<string>([
   ...postfxFields,
   ...worldFields,
   ...upscalingTabFields,
-  ...upscalingNvidiaFields.filter(key => key !== 'mfgUnlocker'),
-  ...advancedNvidiaFields,
+  ...upscalingNvidiaFields,
+  ...advancedNvidiaFields.filter(key => key !== 'mfgUnlocker'),
   ...advancedEngineFields,
 ])
 
@@ -476,7 +491,12 @@ function isGraphicsLocked(): boolean {
 }
 
 function isDriverBlocked(): boolean {
-  return Boolean(hardware?.gameVendorId === 0x1002 && !hardware.amdDriverOk)
+  if (!hardware) return false
+  const gameVendorId = hardware?.gameVendorId
+  const amdAdapterPresent =
+    hardware.amdAdapterPresent || (gameVendorId == null && hardware.vendorId === 0x1002)
+  const gameUsesAmd = gameVendorId === 0x1002
+  return (gameUsesAmd || (gameVendorId == null && amdAdapterPresent)) && !hardware.amdDriverOk
 }
 
 function maxUnlockedRank(): number {
@@ -1994,15 +2014,15 @@ function renderFieldByKey(key: string): string {
 }
 
 function renderNvidiaSettingsSection(fields: string[], extraRows = ''): string {
-  const dangerControl = isAmdGpu()
+  const dangerControl = canOfferNvidiaOptIn() && gpuDetectionComplete && !isNvidiaGpu()
     ? `
       <div class="callout" role="alert">
         <div class="callout-body">
           <span class="dot warn" aria-hidden="true"></span>
           <p class="callout-text">
-            <strong>${esc(t('No NVIDIA card was detected.'))}</strong>
+            <strong>${esc(t('The game GPU is not confirmed as NVIDIA.'))}</strong>
             ${esc(t('These settings may crash the game or cause rendering issues.'))}
-            ${esc(t('Saved NVIDIA settings are not changed and may still apply to the game.'))}
+            ${esc(t('Saved NVIDIA settings are preserved. Game launch and shader prep are blocked until you clear them or enable the risk opt-in.'))}
             ${esc(t('Use the reset button beside a saved setting to clear it.'))}
           </p>
         </div>
@@ -2022,7 +2042,7 @@ function renderNvidiaSettingsSection(fields: string[], extraRows = ''): string {
     : gpuDetectionComplete && !isNvidiaGpu()
       ? `<div class="callout" role="status">${esc(
           (hasKnownGameGpu() ? t('No NVIDIA card was detected.') : t('Could not identify the active game GPU. NVIDIA-only settings remain locked.')) + ' ' +
-          t('Saved NVIDIA settings are not changed and may still apply to the game.') + ' ' +
+          t('Saved NVIDIA settings are preserved. Game launch and shader prep are blocked until you clear them.') + ' ' +
           t('Use the reset button beside a saved setting to clear it.'),
         )}</div>`
       : ''
@@ -3998,7 +4018,12 @@ async function refreshHardware(background = false): Promise<boolean> {
     if (request !== hardwareRequest) return false
     if (larpExe !== config.paths.larpExe || cpuOptimized !== config.launch.cpuOptimized) return refreshHardware(background)
     const changed = JSON.stringify(hardware) !== JSON.stringify(result)
-    if (hardware?.gameVendorId !== result.gameVendorId || hardware?.gameGpu !== result.gameGpu) {
+    if (
+      hardware?.gameVendorId !== result.gameVendorId ||
+      hardware?.gameGpu !== result.gameGpu ||
+      hardware?.amdAdapterPresent !== result.amdAdapterPresent ||
+      hardware?.nvidiaAdapterPresent !== result.nvidiaAdapterPresent
+    ) {
       dangerousNvidiaSettingsEnabled = false
     }
     hardware = result
@@ -4015,7 +4040,7 @@ async function refreshHardware(background = false): Promise<boolean> {
     if (!hasKnownGameGpu() && !settingsLoadFailure && (!background || changed)) {
       setNotice(
         t('Could not identify the active game GPU. NVIDIA-only settings remain locked.') + ' ' +
-        t('Saved NVIDIA settings are not changed and may still apply to the game.'),
+        t('If NVIDIA-only settings are enabled, clear them before launching.'),
         true,
       )
     }
@@ -4029,7 +4054,7 @@ async function refreshHardware(background = false): Promise<boolean> {
     gpuViewRenderedDuringDetection = false
     if (!settingsLoadFailure) {
       setNotice(
-        `${String(error)}\n${t('Could not identify the active game GPU. NVIDIA-only settings remain locked.')} ${t('Saved NVIDIA settings are not changed and may still apply to the game.')}`,
+        `${String(error)}\n${t('Could not identify the active game GPU. NVIDIA-only settings remain locked.')} ${t('If NVIDIA-only settings are enabled, clear them before launching.')}`,
         true,
       )
     }
@@ -4239,13 +4264,25 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
   try {
     await flushSettingWrites()
     await Promise.all([configQueue, settingsQueue, bindingsQueue])
-    if (kind === 'play' || kind === 'profile') {
+    if (kind === 'play' || kind === 'profile' || kind === 'shaders') {
       if (!(await refreshHardware())) {
         if (!notice) setNotice(t('GPU detection changed while starting. Try again.'), true)
         return
       }
       if (kind === 'profile' && !canUseNvidiaOnlySettings()) {
         setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+        return
+      }
+      if (
+        (kind === 'play' || kind === 'shaders') &&
+        hasEnabledNvidiaOnlySettings() &&
+        !canUseNvidiaOnlySettings()
+      ) {
+        setNotice(
+          t('NVIDIA-only settings are enabled, but the game GPU is not confirmed as NVIDIA.') + ' ' +
+          t('Clear those settings or enable the NVIDIA-only opt-in before launching.'),
+          true,
+        )
         return
       }
       if (kind === 'play' && isDriverBlocked()) {
@@ -4673,11 +4710,11 @@ async function applySetupFix(id: string): Promise<boolean> {
     } else if (id === 'gpu') {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
-      const title = setupChecks.find(check => check.id === 'driver')?.title
-      if (title !== 'AMD Adrenalin driver' && title !== 'NVIDIA driver') {
+      const link = setupChecks.find(check => check.id === 'driver')?.fixLink
+      if (link !== 'amd-driver' && link !== 'nvidia-driver') {
         throw new Error(t('Could not identify which driver needs an update. Recheck PC Setup.'))
       }
-      await invoke<void>('open_link', { name: title === 'AMD Adrenalin driver' ? 'amd-driver' : 'nvidia-driver' })
+      await invoke<void>('open_link', { name: link })
     } else if (id === 'cachedrive') {
       const before = config.paths.cacheDir
       await pickPath('cacheDir')
@@ -5442,7 +5479,8 @@ function wireEvents(): void {
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
     if (target.dataset.nvidiaDangerEnable !== undefined) {
-      dangerousNvidiaSettingsEnabled = isAmdGpu() && (target as HTMLInputElement).checked
+      dangerousNvidiaSettingsEnabled =
+        canOfferNvidiaOptIn() && gpuDetectionComplete && (target as HTMLInputElement).checked
       drawSettingsTabContent()
       updateQuickGraphics()
     } else if (target.dataset.launcherLanguage) {
@@ -5733,13 +5771,6 @@ function wireEvents(): void {
       void refreshSettings()
     }
   }, 2500)
-
-  window.setInterval(() => {
-    if (!document.hidden && !starting && !hardwarePollPending) {
-      hardwarePollPending = true
-      void refreshHardware(true).finally(() => { hardwarePollPending = false })
-    }
-  }, 10000)
 
   window.setInterval(() => {
     if (!process?.active || !telemetry.startedAt) return

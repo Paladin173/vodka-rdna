@@ -18,6 +18,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  launcher:
+    name: Launcher tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: npm install --prefix launcher --ignore-scripts --no-audit --no-fund --no-package-lock
+      - run: npm test --prefix launcher
+      - run: npm run build --prefix launcher
+
   black:
     name: Black (Python format)
     runs-on: ubuntu-latest

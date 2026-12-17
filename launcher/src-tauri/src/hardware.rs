@@ -9,9 +9,11 @@ use crate::presets::{self, MIN_AMD_DRIVER_STR};
 pub struct Hardware {
     pub gpu: Option<String>,
     pub vendor_id: Option<u32>,
-    /// Adapter name when exactly one hardware adapter is available.
+    /// Adapter name selected for this executable, when it can be identified.
     pub game_gpu: Option<String>,
     pub game_vendor_id: Option<u32>,
+    pub amd_adapter_present: bool,
+    pub nvidia_adapter_present: bool,
     /// An AMD Radeon RX 9000 (RDNA 4) card ([`is_rdna4`]).
     pub rdna4: bool,
     pub vram_bytes: Option<usize>,
@@ -23,6 +25,17 @@ pub struct Hardware {
     pub logical_cores: usize,
     pub cpu: Cpu,
     pub os: String,
+}
+
+impl Hardware {
+    pub fn amd_driver_blocked(&self) -> bool {
+        should_block_amd_driver(
+            self.game_vendor_id,
+            self.vendor_id,
+            self.amd_adapter_present,
+            self.amd_driver_ok,
+        )
+    }
 }
 
 /// The CPU as the game sizes its pipeline and shader compile workers by
@@ -206,15 +219,50 @@ fn common_adapter_vendor(vendors: &[u32]) -> Option<u32> {
     vendors.iter().all(|vendor| *vendor == first).then_some(first)
 }
 
+#[cfg(any(windows, test))]
+fn resolve_game_vendor(vendors: &[u32], preferred_vendor: Option<u32>) -> Option<u32> {
+    preferred_vendor
+        .filter(|vendor| vendors.contains(vendor))
+        .or_else(|| common_adapter_vendor(vendors))
+}
+
+#[cfg(any(windows, test))]
+fn should_block_amd_driver(
+    game_vendor_id: Option<u32>,
+    primary_vendor_id: Option<u32>,
+    amd_adapter_present: bool,
+    amd_driver_ok: bool,
+) -> bool {
+    let may_use_amd = game_vendor_id == Some(0x1002)
+        || (game_vendor_id.is_none()
+            && (amd_adapter_present || primary_vendor_id == Some(0x1002)));
+    may_use_amd && !amd_driver_ok
+}
+
 #[cfg(windows)]
-fn detect_game_gpu() -> Option<(Option<String>, u32, Option<usize>)> {
+struct GameGpuDetection {
+    gpu: Option<String>,
+    vendor_id: Option<u32>,
+    vram_bytes: Option<usize>,
+    amd_adapter_present: bool,
+    nvidia_adapter_present: bool,
+}
+
+#[cfg(windows)]
+fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
     use windows::{
         Win32::Graphics::Dxgi::{
-            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1,
+            IDXGIFactory1, IDXGIFactory6,
         },
+        core::Interface,
     };
 
-    let adapters = unsafe {
+    let preference = gpu_preference(game_exe);
+    // SAFETY: DXGI returns owned COM interfaces and adapter descriptors; no raw pointers escape
+    // this block, and each interface stays alive for the duration of its query.
+    let (adapters, preferred_adapter) = unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut adapters = Vec::new();
         for index in 0.. {
@@ -224,52 +272,89 @@ fn detect_game_gpu() -> Option<(Option<String>, u32, Option<usize>)> {
                 Err(_) => return None,
             };
             let desc = adapter.GetDesc1().ok()?;
-            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+                && (desc.DedicatedVideoMemory > 0
+                    || matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086))
+            {
                 adapters.push(desc);
             }
         }
-        adapters
+        let preferred = preference.and_then(|preference| {
+            let factory6: IDXGIFactory6 = factory.cast().ok()?;
+            let preference = match preference {
+                1 => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+                2 => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                _ => return None,
+            };
+            (0..)
+                .map_while(|index| {
+                    factory6
+                        .EnumAdapterByGpuPreference::<IDXGIAdapter1>(index, preference)
+                        .ok()
+                })
+                .filter_map(|adapter| adapter.GetDesc1().ok())
+                .find(|desc| {
+                    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+                        && (desc.DedicatedVideoMemory > 0
+                            || matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086))
+                })
+        });
+        (adapters, preferred)
     };
-    let vendor = common_adapter_vendor(&adapters.iter().map(|adapter| adapter.VendorId).collect::<Vec<_>>())?;
-    let adapter = adapters.first()?;
-    if adapters.len() > 1 {
-        return Some((None, vendor, None));
-    }
-    let gpu = String::from_utf16_lossy(&adapter.Description)
-        .trim_end_matches('\0')
-        .to_owned();
-    Some((Some(gpu), adapter.VendorId, Some(adapter.DedicatedVideoMemory)))
+    let vendors: Vec<_> = adapters.iter().map(|adapter| adapter.VendorId).collect();
+    let selected = preferred_adapter
+        .as_ref()
+        .or_else(|| (adapters.len() == 1).then(|| &adapters[0]));
+    let vendor_id = resolve_game_vendor(
+        &vendors,
+        preference.and_then(|_| preferred_adapter.as_ref().map(|adapter| adapter.VendorId)),
+    );
+    let gpu = selected.map(|adapter| {
+        String::from_utf16_lossy(&adapter.Description)
+            .trim_end_matches('\0')
+            .to_owned()
+    });
+    let vram_bytes = selected.map(|adapter| adapter.DedicatedVideoMemory);
+    Some(GameGpuDetection {
+        gpu,
+        vendor_id,
+        vram_bytes,
+        amd_adapter_present: vendors.contains(&0x1002),
+        nvidia_adapter_present: vendors.contains(&0x10de),
+    })
 }
 
-/// Identifies the vendor only when all available adapters agree.
+/// Resolves the game GPU from its explicit Windows preference, or identifies a vendor
+/// only when all available adapters agree.
 #[cfg(windows)]
-pub fn detect_for_game(_game_exe: &Path) -> Hardware {
+pub fn detect_for_game(game_exe: &Path) -> Hardware {
     let mut hardware = detect();
-    if let Some((gpu, vendor_id, vram_bytes)) = detect_game_gpu() {
-        hardware.game_gpu = gpu.clone();
-        hardware.game_vendor_id = Some(vendor_id);
-        if let (Some(gpu), Some(vram_bytes)) = (gpu, vram_bytes) {
+    if let Some(detection) = detect_game_gpu(game_exe) {
+        hardware.game_gpu = detection.gpu.clone();
+        hardware.game_vendor_id = detection.vendor_id;
+        hardware.amd_adapter_present = detection.amd_adapter_present;
+        hardware.nvidia_adapter_present = detection.nvidia_adapter_present;
+        if let (Some(gpu), Some(vendor_id), Some(vram_bytes)) =
+            (detection.gpu, detection.vendor_id, detection.vram_bytes)
+        {
             hardware.gpu = Some(gpu.clone());
             hardware.vendor_id = Some(vendor_id);
             hardware.vram_bytes = Some(vram_bytes);
             hardware.rdna4 = is_rdna4(Some(vendor_id), Some(&gpu));
-            hardware.amd_driver = if vendor_id == 0x1002 {
-                detect_amd_driver(Some(&gpu))
-            } else {
-                None
-            };
-            hardware.amd_driver_ok = if vendor_id == 0x1002 {
-                hardware.amd_driver.as_deref().is_some_and(presets::amd_driver_meets_minimum)
-            } else {
-                true
-            };
             let vram_gb = vram_bytes as f64 / (1u64 << 30) as f64;
             let ram_gb = hardware.ram_bytes.unwrap_or(0) as f64 / (1u64 << 30) as f64;
             hardware.max_preset = presets::max_unlocked_tier(vram_gb, ram_gb).id();
         }
-    } else {
-        hardware.game_gpu = None;
-        hardware.game_vendor_id = None;
+        if detection.amd_adapter_present {
+            hardware.amd_driver = detect_amd_driver(None);
+            hardware.amd_driver_ok = hardware
+                .amd_driver
+                .as_deref()
+                .is_some_and(presets::amd_driver_meets_minimum);
+        } else {
+            hardware.amd_driver = None;
+            hardware.amd_driver_ok = true;
+        }
     }
     hardware
 }
@@ -297,6 +382,8 @@ pub fn detect() -> Hardware {
         dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
+    // SAFETY: DXGI returns owned COM interfaces and descriptors; no raw pointers escape
+    // this block, and each interface stays alive for the duration of its query.
     let adapter = unsafe {
         CreateDXGIFactory1::<IDXGIFactory1>()
             .ok()
@@ -321,6 +408,7 @@ pub fn detect() -> Hardware {
                     .find(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
             })
     };
+    // SAFETY: the initialized MEMORYSTATUSEX is writable for the duration of the API call.
     let ram_bytes = unsafe {
         let mut memory = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -330,6 +418,7 @@ pub fn detect() -> Hardware {
             .ok()
             .map(|()| memory.ullTotalPhys)
     };
+    // SAFETY: `version` points to a valid, initialized OSVERSIONINFOW.
     let os = if unsafe { RtlGetVersion(&mut version) }.is_ok() {
         let name = if version.dwBuildNumber >= 22000 {
             "Windows 11"
@@ -372,6 +461,8 @@ pub fn detect() -> Hardware {
         vendor_id,
         game_gpu: None,
         game_vendor_id: None,
+        amd_adapter_present: vendor_id == Some(0x1002),
+        nvidia_adapter_present: vendor_id == Some(0x10de),
         rdna4,
         vram_bytes,
         ram_bytes,
@@ -392,6 +483,8 @@ pub fn detect() -> Hardware {
         vendor_id: None,
         game_gpu: None,
         game_vendor_id: None,
+        amd_adapter_present: false,
+        nvidia_adapter_present: false,
         rdna4: false,
         vram_bytes: None,
         ram_bytes: None,
@@ -407,7 +500,10 @@ pub fn detect() -> Hardware {
 
 #[cfg(test)]
 mod tests {
-    use super::{common_adapter_vendor, is_rdna4, parse_gpu_preference};
+    use super::{
+        common_adapter_vendor, is_rdna4, parse_gpu_preference, resolve_game_vendor,
+        should_block_amd_driver,
+    };
 
     #[test]
     fn adapter_vendor_is_unknown_for_mixed_or_missing_adapters() {
@@ -415,6 +511,28 @@ mod tests {
         assert_eq!(common_adapter_vendor(&[0x1002]), Some(0x1002));
         assert_eq!(common_adapter_vendor(&[0x1002, 0x1002]), Some(0x1002));
         assert_eq!(common_adapter_vendor(&[0x1002, 0x10de]), None);
+    }
+
+    #[test]
+    fn explicit_game_preference_resolves_a_mixed_adapter_vendor() {
+        assert_eq!(resolve_game_vendor(&[0x1002, 0x10de], None), None);
+        assert_eq!(
+            resolve_game_vendor(&[0x1002, 0x10de], Some(0x10de)),
+            Some(0x10de)
+        );
+        assert_eq!(resolve_game_vendor(&[0x1002, 0x10de], Some(0x8086)), None);
+        assert_eq!(
+            resolve_game_vendor(&[0x1002, 0x1002], None),
+            Some(0x1002)
+        );
+    }
+
+    #[test]
+    fn amd_driver_gate_covers_unverified_mixed_adapter_systems() {
+        assert!(should_block_amd_driver(None, Some(0x10de), true, false));
+        assert!(should_block_amd_driver(None, Some(0x1002), false, false));
+        assert!(!should_block_amd_driver(Some(0x10de), Some(0x1002), true, false));
+        assert!(!should_block_amd_driver(None, Some(0x10de), true, true));
     }
 
     #[test]

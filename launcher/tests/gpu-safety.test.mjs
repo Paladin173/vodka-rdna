@@ -99,12 +99,12 @@ test('a stale segmented control cannot enable NVIDIA settings but can clear them
   assert.equal(globals.config.launch.useMfgUnlocker, false)
 })
 
-test('driver action uses the vendor of the PC Setup check, not the unverified game GPU', async () => {
+test('driver action opens the explicit PC Setup link, not a title-derived vendor', async () => {
   const opened = []
   const globals = {
     setupBusy: null,
     tab: 'Play',
-    setupChecks: [{ id: 'driver', title: 'AMD Adrenalin driver' }],
+    setupChecks: [{ id: 'driver', title: 'Renamed driver check', fixLink: 'amd-driver' }],
     setupResults: {},
     hardware: { gameVendorId: null },
     invoke: async (_command, args) => opened.push(args.name),
@@ -113,6 +113,73 @@ test('driver action uses the vendor of the PC Setup check, not the unverified ga
   const apply = launcherFunction('applySetupFix', globals)
   assert.equal(await apply('driver'), true)
   assert.deepEqual(opened, ['amd-driver'])
+})
+
+test('mixed-vendor AMD hardware keeps the driver gate when the game GPU is unknown', () => {
+  const globals = {
+    hardware: {
+      gameVendorId: null,
+      vendorId: 0x10de,
+      amdAdapterPresent: true,
+      amdDriverOk: false,
+    },
+  }
+  const isBlocked = launcherFunction('isDriverBlocked', globals)
+  assert.equal(isBlocked(), true)
+  globals.hardware.gameVendorId = 0x10de
+  assert.equal(isBlocked(), false)
+})
+
+test('mixed-vendor NVIDIA hardware offers opt-in only after explicit acknowledgement', () => {
+  const globals = {
+    gpuDetectionComplete: true,
+    hardware: { gameVendorId: null, nvidiaAdapterPresent: true },
+    isNvidiaGpu: () => false,
+    isAmdGpu: () => false,
+    dangerousNvidiaSettingsEnabled: false,
+  }
+  const offer = launcherFunction('canOfferNvidiaOptIn', globals)
+  const canUse = launcherFunction('canUseNvidiaOnlySettings', globals)
+  assert.equal(offer(), true)
+  assert.equal(canUse(), false)
+  globals.dangerousNvidiaSettingsEnabled = true
+  assert.equal(canUse(), true)
+  globals.hardware.nvidiaAdapterPresent = false
+  assert.equal(offer(), false)
+  assert.equal(canUse(), false)
+})
+
+test('Play and shader preparation refuse saved NVIDIA settings on an unverified GPU', async () => {
+  for (const kind of ['play', 'shaders']) {
+    let started = false
+    let notice
+    const globals = {
+      isBusyProcess: () => false,
+      runtimeBusy: false,
+      isGpuSafetyReady: () => true,
+      canUseNvidiaOnlySettings: () => false,
+      hasEnabledNvidiaOnlySettings: () => true,
+      ready: true,
+      commitCustomEnvInput: async () => 'saved',
+      starting: false,
+      resetLiveMetrics: () => {},
+      updateChrome: () => {},
+      setNotice: value => { notice = value },
+      flushSettingWrites: async () => {},
+      configQueue: Promise.resolve(),
+      settingsQueue: Promise.resolve(),
+      bindingsQueue: Promise.resolve(),
+      refreshHardware: async () => true,
+      isDriverBlocked: () => false,
+      invoke: async () => { started = true },
+      config: {},
+      telemetry: {},
+      t: s => s,
+    }
+    await launcherFunction('launchProcess', globals)(kind)
+    assert.equal(started, false)
+    assert.match(notice, /not confirmed as NVIDIA/)
+  }
 })
 
 test('GPU refresh replaces stale hardware and clears dangerous opt-in', async () => {

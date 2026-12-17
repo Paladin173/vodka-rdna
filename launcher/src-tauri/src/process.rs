@@ -815,8 +815,10 @@ impl Runner {
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         if matches!(kind, Kind::Play | Kind::Shaders) {
-            let hw = crate::hardware::detect();
-            if hw.vendor_id == Some(0x1002) && !hw.amd_driver_ok {
+            let game_exe =
+                crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
+            let hw = crate::hardware::detect_for_game(&game_exe);
+            if hw.amd_driver_blocked() {
                 let detected = hw
                     .amd_driver
                     .as_deref()

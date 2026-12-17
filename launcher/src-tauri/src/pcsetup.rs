@@ -38,6 +38,8 @@ pub struct Check {
     pub detail: String,
     /// Label of the button that fixes it, when it can be fixed from here.
     pub fix: Option<&'static str>,
+    /// Named link opened by the fix button, when the fix is a driver download.
+    pub fix_link: Option<&'static str>,
     /// The fix asks for administrator rights (one UAC prompt).
     pub admin: bool,
     /// The fix takes effect after a restart of Windows.
@@ -46,7 +48,7 @@ pub struct Check {
 
 impl Check {
     fn new(id: &'static str, title: &'static str, status: Status, detail: impl Into<String>) -> Self {
-        Self { id, title, status, detail: detail.into(), fix: None, admin: false, reboot: false }
+        Self { id, title, status, detail: detail.into(), fix: None, fix_link: None, admin: false, reboot: false }
     }
     fn fix(mut self, label: &'static str, admin: bool, reboot: bool) -> Self {
         if self.status != Status::Ok {
@@ -54,6 +56,10 @@ impl Check {
             self.admin = admin;
             self.reboot = reboot;
         }
+        self
+    }
+    fn fix_link(mut self, link: &'static str) -> Self {
+        self.fix_link = Some(link);
         self
     }
 }
@@ -425,14 +431,16 @@ fn check_driver(facts: &Facts) -> Option<Check> {
                 Status::Bad,
                 format!("Adrenalin {ver} is older than required {min}. Update to the latest AMD Adrenalin driver to launch the game."),
             )
-            .fix("Get latest AMD driver", false, false),
+            .fix("Get latest AMD driver", false, false)
+            .fix_link("amd-driver"),
             None => Check::new(
                 "driver",
                 title,
                 Status::Bad,
                 format!("Could not verify AMD Adrenalin driver version (required: {min}+). Install the latest AMD Adrenalin driver to launch the game."),
             )
-            .fix("Get latest AMD driver", false, false),
+            .fix("Get latest AMD driver", false, false)
+            .fix_link("amd-driver"),
         });
     }
     let (major, minor) = facts.nvidia_driver?;
@@ -448,6 +456,7 @@ fn check_driver(facts: &Facts) -> Option<Check> {
             format!("{detail} Older than {}.{:02}: update for DLSS 4 / Frame Generation and fewer driver resets.", MIN_NVIDIA_DRIVER.0, MIN_NVIDIA_DRIVER.1),
         )
         .fix("Get the latest driver", false, false)
+        .fix_link("nvidia-driver")
     })
 }
 
