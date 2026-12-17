@@ -84,6 +84,7 @@ test('a stale segmented control cannot enable NVIDIA settings but can clear them
   const globals = {
     NVIDIA_ONLY_FIELD_KEYS: new Set(['useMfgUnlocker', 'dlssInt8']),
     canUseNvidiaOnlySettings: () => false,
+    nvidiaLockedMessage: () => 'locked',
     config: { launch: { useMfgUnlocker: true, dlssInt8: 'off' } },
     launchFields: [],
     saveConfig: async () => {},
@@ -97,6 +98,14 @@ test('a stale segmented control cannot enable NVIDIA settings but can clear them
   assert.equal(globals.config.launch.dlssInt8, 'off')
   set('useMfgUnlocker', false)
   assert.equal(globals.config.launch.useMfgUnlocker, false)
+})
+
+test('lock message says detection is pending instead of claiming no NVIDIA GPU', () => {
+  const globals = { gpuDetectionComplete: false, t: s => s }
+  const message = launcherFunction('nvidiaLockedMessage', globals)
+  assert.equal(message(), 'Waiting for GPU detection and game settings to load.')
+  globals.gpuDetectionComplete = true
+  assert.equal(message(), 'NVIDIA settings are locked because no NVIDIA GPU is active.')
 })
 
 test('driver action opens the explicit PC Setup link, not a title-derived vendor', async () => {

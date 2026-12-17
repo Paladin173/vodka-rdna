@@ -146,6 +146,8 @@ let gpuDetectionComplete = false
 let gpuViewRenderedDuringDetection = false
 let hardwareRequest = 0
 let hardwareRefresh: Promise<boolean> | undefined
+let hardwareDetectedAt = 0
+const FOCUS_REFRESH_MIN_MS = 5000
 let initialSettingsLoaded = false
 let settingsLoadFailure: string | undefined
 let presets: TierSpec[] = []
@@ -407,6 +409,13 @@ function isAmdGpu(): boolean {
 
 function canUseNvidiaOnlySettings(): boolean {
   return gpuDetectionComplete && (isNvidiaGpu() || (canOfferNvidiaOptIn() && dangerousNvidiaSettingsEnabled))
+}
+
+/** While detection is pending the lock is temporary; say so instead of claiming there is no NVIDIA GPU. */
+function nvidiaLockedMessage(): string {
+  return gpuDetectionComplete
+    ? t('NVIDIA settings are locked because no NVIDIA GPU is active.')
+    : t('Waiting for GPU detection and game settings to load.')
 }
 
 function canOfferNvidiaOptIn(): boolean {
@@ -1018,7 +1027,7 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
 
 function saveTitleSetting(key: string, nextValue: string, label?: string, debounceMs = 0): void {
   if (!canUseNvidiaOnlySettings() && isNvidiaOnlySettingActivation(key, nextValue)) {
-    setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+    setNotice(nvidiaLockedMessage(), true)
     refreshSettingsViewPreservingFocus()
     return
   }
@@ -4123,6 +4132,7 @@ async function detectHardware(background: boolean): Promise<boolean> {
     }
     hardware = result
     gpuDetectionComplete = true
+    hardwareDetectedAt = Date.now()
     if (changed || !background || gpuViewRenderedDuringDetection) {
       gpuViewRenderedDuringDetection = false
       if (tab === 'Play') {
@@ -4200,7 +4210,7 @@ async function refreshSettings(report = false): Promise<void> {
 
 async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Promise<void> {
   if (key === 'mfgUnlocker' && value && !canUseNvidiaOnlySettings()) {
-    setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+    setNotice(nvidiaLockedMessage(), true)
     return
   }
   const previous = key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]
@@ -4251,7 +4261,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
 
 async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
   if (key === 'mfgUnlocker' && !canUseNvidiaOnlySettings()) {
-    setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+    setNotice(nvidiaLockedMessage(), true)
     return
   }
   const field = pathFields.find(f => f.key === key)
@@ -4349,7 +4359,7 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
     return
   }
   if (kind === 'profile' && !canUseNvidiaOnlySettings()) {
-    setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+    setNotice(nvidiaLockedMessage(), true)
     return
   }
   if (kind === 'play' && !ready) return
@@ -4368,7 +4378,7 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
         return
       }
       if (kind === 'profile' && !canUseNvidiaOnlySettings()) {
-        setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+        setNotice(nvidiaLockedMessage(), true)
         return
       }
       if (
@@ -4584,7 +4594,7 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
       (key === 'dlssPreset' && value === 'default') ||
       (key === 'dlssInt8' && (value === 'off' || value === 'default'))
     if (!safe) {
-      setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+      setNotice(nvidiaLockedMessage(), true)
       refreshSettingsViewPreservingFocus()
       return
     }
@@ -4602,7 +4612,7 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
 function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
   if (!target.reportValidity()) return
   if (NVIDIA_ONLY_FIELD_KEYS.has(key) && !canUseNvidiaOnlySettings()) {
-    setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+    setNotice(nvidiaLockedMessage(), true)
     drawSettingsTabContent()
     return
   }
@@ -4630,7 +4640,7 @@ function applyBestPreset(forceDlss = false): void {
     return
   }
   if (forceDlss && !canUseNvidiaOnlySettings()) {
-    setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+    setNotice(nvidiaLockedMessage(), true)
     return
   }
   const nvidia = forceDlss || isNvidiaGpu()
@@ -5076,7 +5086,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'install-dlss-fg': {
       if (!canInstallDlssFg()) {
-        setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
+        setNotice(nvidiaLockedMessage(), true)
         break
       }
       const stack = dlssFgStackState()
@@ -5881,7 +5891,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
-    if (!starting) void refreshHardware()
+    if (!starting && Date.now() - hardwareDetectedAt >= FOCUS_REFRESH_MIN_MS) void refreshHardware()
   })
 
   window.setInterval(() => {
