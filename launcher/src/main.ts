@@ -363,6 +363,7 @@ function hasKnownGameGpu(): boolean {
 function hasEnabledNvidiaOnlySettings(): boolean {
   if (
     config.launch.useMfgUnlocker ||
+    isNvidiaOnlySettingActivation('dlssPreset', String(config.launch.dlssPreset)) ||
     isNvidiaOnlySettingActivation('dlssInt8', String(config.launch.dlssInt8))
   ) {
     return true

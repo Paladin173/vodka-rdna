@@ -181,9 +181,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 /// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
-    let is_nvidia = crate::hardware::detect()
-        .gpu
-        .is_some_and(|gpu| gpu.to_ascii_lowercase().contains("nvidia"));
+    let is_nvidia = crate::hardware::detect_for_game(exe).game_vendor_id == Some(0x10de);
     if !is_nvidia || !exe.is_file() {
         return;
     }

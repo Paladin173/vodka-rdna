@@ -149,6 +149,29 @@ test('mixed-vendor NVIDIA hardware offers opt-in only after explicit acknowledge
   assert.equal(canUse(), false)
 })
 
+test('NVIDIA launch activation includes DLSS preset and only active MFG overrides', () => {
+  const globals = {
+    config: {
+      launch: {
+        dlssPreset: 'default',
+        dlssInt8: 'off',
+        useMfgUnlocker: false,
+        mfgUnlocker: 'custom-mfg.dll',
+      },
+    },
+    values: {},
+    pendingSettingWrites: {},
+  }
+  globals.isNvidiaOnlySettingActivation = launcherFunction('isNvidiaOnlySettingActivation', globals)
+  const hasEnabled = launcherFunction('hasEnabledNvidiaOnlySettings', globals)
+  assert.equal(hasEnabled(), false)
+  globals.config.launch.dlssPreset = 'K'
+  assert.equal(hasEnabled(), true)
+  globals.config.launch.dlssPreset = 'default'
+  globals.config.launch.useMfgUnlocker = true
+  assert.equal(hasEnabled(), true)
+})
+
 test('Play and shader preparation refuse saved NVIDIA settings on an unverified GPU', async () => {
   for (const kind of ['play', 'shaders']) {
     let started = false
