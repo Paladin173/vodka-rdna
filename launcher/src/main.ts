@@ -334,7 +334,7 @@ function renderCpuFact(): string {
  *  in the core install because the FSR upscaler and fallback frame generator run on any GPU. */
 const CORE_RUNTIME_IDS = new Set(['shaders', 'agility', 'sdl', 'fsr'])
 function coreRuntimes(): Package[] {
-  return packages.filter(p => CORE_RUNTIME_IDS.has(p.id) && isRuntimeOffered(p.id))
+  return packages.filter(p => CORE_RUNTIME_IDS.has(p.id))
 }
 
 type RuntimeCategory = 'required' | 'all' | 'amd' | 'nvidia' | 'intel'
@@ -361,20 +361,14 @@ function runtimeCategory(id: string): RuntimeCategory {
   return RUNTIME_CATEGORIES[id] ?? 'all'
 }
 
-/** Vendor runtimes are only offered when an adapter from that vendor is installed. */
-function isRuntimeCategoryAvailable(category: RuntimeCategory): boolean {
-  if (category === 'amd') return hardware?.amdAdapterPresent === true || isAmdGpu()
-  if (category === 'nvidia') return hardware?.nvidiaAdapterPresent === true || isNvidiaGpu()
-  if (category === 'intel') return hardware?.intelAdapterPresent === true || isIntelGpu()
-  return true
-}
+const NVIDIA_RUNTIME_IDS = new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg'])
 
+/** Sections group by publisher; FidelityFX and XeSS also work on other vendors' GPUs. */
 function isRuntimeOffered(id: string | undefined): boolean {
-  return !id || isRuntimeCategoryAvailable(runtimeCategory(id))
+  return !id || !NVIDIA_RUNTIME_IDS.has(id) || hardware?.nvidiaAdapterPresent === true || isNvidiaGpu()
 }
 
 /** Packages that only work on an NVIDIA GPU; locked with the other NVIDIA-only settings. */
-const NVIDIA_RUNTIME_IDS = new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg'])
 function isNvidiaRuntimeLocked(id: string | undefined): boolean {
   return !!id && NVIDIA_RUNTIME_IDS.has(id) && !canUseNvidiaOnlySettings()
 }
@@ -4457,12 +4451,13 @@ async function installRuntimeIds(requested: string[]): Promise<void> {
 
 async function runRuntimeAction(act: string, id?: string): Promise<void> {
   if (runtimeBusy || isBusyProcess() || !config.paths.larpExe) return
-  if (isNvidiaRuntimeLocked(act === 'import' ? id : act)) {
-    setNotice(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'), true)
+  const packageId = act === 'import' ? id : act
+  if (!isRuntimeOffered(packageId)) {
+    setNotice(t('This runtime needs a GPU that is not installed in this PC.'), true)
     return
   }
-  if (!isRuntimeOffered(act === 'import' ? id : act === 'all' ? undefined : act)) {
-    setNotice(t('This runtime needs a GPU that is not installed in this PC.'), true)
+  if (isNvidiaRuntimeLocked(packageId)) {
+    setNotice(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'), true)
     return
   }
   let files: string[] = []
@@ -4493,20 +4488,6 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     const larpExe = config.paths.larpExe
     if (act === 'import') {
       packages = await invoke<Package[]>('import_runtime', { larpExe, id, files })
-    } else if (act === 'all' && !isRuntimeOffered('fsr')) {
-      // The backend's install-all includes FidelityFX; without an AMD adapter, install the rest one by one.
-      const ids = coreRuntimes().filter(p => p.status === 'Missing').map(p => p.id)
-      const errors: string[] = []
-      for (const runtimeId of ids) {
-        runtimeProgress = { id: runtimeId, message: 'Preparing…', bytes: 0, total: null }
-        drawRuntimeProgress()
-        try {
-          packages = await invoke<Package[]>('install_runtimes', { larpExe, id: runtimeId })
-        } catch (error) {
-          errors.push(`${runtimeId}: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
-      if (errors.length) throw new Error(errors.join('\n'))
     } else {
       packages = await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
     }
