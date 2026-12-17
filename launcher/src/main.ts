@@ -379,6 +379,15 @@ function isNvidiaRuntimeLocked(id: string | undefined): boolean {
   return !!id && NVIDIA_RUNTIME_IDS.has(id) && !canUseNvidiaOnlySettings()
 }
 
+function canInstallRuntime(id: string): boolean {
+  return isRuntimeOffered(id) && !isNvidiaRuntimeLocked(id)
+}
+
+/** DLSS FG needs Streamline + MFG-Unlocker, which are only offered with an NVIDIA adapter. */
+function canInstallDlssFg(): boolean {
+  return canInstallRuntime('streamline') && canInstallRuntime('mfg')
+}
+
 function isNvidiaGpu(): boolean {
   if (hardware?.gameVendorId != null) return hardware.gameVendorId === 0x10de
   return Boolean(hardware?.gameGpu && /nvidia|geforce|rtx|gtx/i.test(hardware.gameGpu))
@@ -1133,7 +1142,7 @@ function getTopbarSubtitle(): string {
         : t('{0} / {1} enabled · loaded before the game starts', enabledCount, total)
     }
     case 'Runtimes': {
-      const offered = packages.filter(p => isRuntimeOffered(p.id))
+      const offered = packages.filter(p => canInstallRuntime(p.id))
       const verified = offered.filter(p => p.status === 'Verified').length
       return runtimesChecked
         ? `${verified} / ${offered.length} verified · SHA-256`
@@ -1324,7 +1333,7 @@ function updateChrome(): void {
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action="install-dlss-fg"]')) {
     btn.disabled =
-      isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe || !canUseNvidiaOnlySettings()
+      isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe || !canInstallDlssFg()
   }
 }
 
@@ -1628,9 +1637,9 @@ function renderMfgBannerOnPlay(): string {
         </span>
       </div>
       <div class="mfg-inline-actions">
-        <button type="button" class="btn sm primary" data-action="install-dlss-fg">
+        ${canInstallDlssFg() ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">
           ${icons.download}<span>Install &amp; Unlock</span>
-        </button>
+        </button>` : ''}
       </div>
     </div>`
 }
@@ -1934,7 +1943,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
         desc = 'MFG-Unlocker v1.7.3 verified — unlocks native DLSS Frame Gen (2×–4×) on RTX 20/30/40.'
       } else {
         desc = 'Requires NVIDIA Streamline + MFG-Unlocker runtimes to unlock DLSS Frame Gen on RTX 20/30/40.'
-        extraAction = `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install</span></button>`
+        if (canInstallDlssFg()) extraAction = `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install</span></button>`
       }
     }
   }
@@ -2153,7 +2162,7 @@ function renderUpscalingCallout(): string {
       </div>
       <div class="callout-actions">
         ${
-          needsInstall
+          needsInstall && canInstallDlssFg()
             ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install DLSS FG + MFG</span></button>`
             : ''
         }
@@ -3536,7 +3545,7 @@ function renderRuntimeBadgeHtml(status: string): string {
 function renderRuntimes(): string {
   const root = larpRootDir()
   const missingCount = coreRuntimes().filter(p => p.status === 'Missing').length
-  const usablePackages = packages.filter(p => isRuntimeOffered(p.id) && !isNvidiaRuntimeLocked(p.id))
+  const usablePackages = packages.filter(p => canInstallRuntime(p.id))
   const verifiedCount = usablePackages.filter(p => p.status === 'Verified').length
   const canInstallAll = missingCount > 0 && !!config.paths.larpExe
 
@@ -4408,7 +4417,8 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   }
 }
 
-async function installRuntimeIds(ids: string[]): Promise<void> {
+async function installRuntimeIds(requested: string[]): Promise<void> {
+  const ids = requested.filter(canInstallRuntime)
   if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return
   runtimeBusy = true
   runtimeRequest++
@@ -4485,12 +4495,18 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
       packages = await invoke<Package[]>('import_runtime', { larpExe, id, files })
     } else if (act === 'all' && !isRuntimeOffered('fsr')) {
       // The backend's install-all includes FidelityFX; without an AMD adapter, install the rest one by one.
-      const ids = coreRuntimes().filter(p => p.status !== 'Verified').map(p => p.id)
+      const ids = coreRuntimes().filter(p => p.status === 'Missing').map(p => p.id)
+      const errors: string[] = []
       for (const runtimeId of ids) {
         runtimeProgress = { id: runtimeId, message: 'Preparing…', bytes: 0, total: null }
         drawRuntimeProgress()
-        packages = await invoke<Package[]>('install_runtimes', { larpExe, id: runtimeId })
+        try {
+          packages = await invoke<Package[]>('install_runtimes', { larpExe, id: runtimeId })
+        } catch (error) {
+          errors.push(`${runtimeId}: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
+      if (errors.length) throw new Error(errors.join('\n'))
     } else {
       packages = await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
     }
@@ -5040,7 +5056,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       applyBestPreset(true)
       break
     case 'install-dlss-fg': {
-      if (!canUseNvidiaOnlySettings()) {
+      if (!canInstallDlssFg()) {
         setNotice(t('NVIDIA settings are locked because no NVIDIA GPU is active.'), true)
         break
       }

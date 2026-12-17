@@ -520,7 +520,7 @@ function runtimeGlobals(hw, nvidiaAccess) {
     t: s => s,
     icons: { download: '', upload: '', folder: '', refresh: '', copy: '' },
   }
-  for (const name of ['runtimeCategory', 'isRuntimeCategoryAvailable', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'coreRuntimes']) {
+  for (const name of ['runtimeCategory', 'isRuntimeCategoryAvailable', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'canInstallRuntime', 'canInstallDlssFg', 'coreRuntimes']) {
     globals[name] = launcherFunction(name, globals)
   }
   return globals
@@ -578,11 +578,29 @@ test('Install All skips FidelityFX when no AMD GPU is installed', async () => {
     runtimesChecked: false,
     tab: 'Console',
     isBusyProcess: () => false,
-    invoke: async (cmd, args) => { calls.push(args.id); return g.packages },
+    invoke: async (cmd, args) => { calls.push(args.id); if (args.id === 'shaders') throw 'offline'; return g.packages },
     setNotice: () => {},
     updateChrome: () => {},
     drawRuntimeProgress: () => {},
   })
+  const notices = []
+  g.setNotice = (msg, err) => notices.push([String(msg), err])
+  g.refreshRuntimes = async () => {}
   await launcherFunction('runRuntimeAction', g)('all')
   assert.deepEqual(calls, ['shaders', 'sdl'])
+  assert.match(notices.at(-1)[0], /shaders: offline/)
+  assert.equal(notices.at(-1)[1], true)
+})
+test('DLSS FG install is not offered on an AMD-only PC even with the NVIDIA opt-in', async () => {
+  const g = runtimeGlobals({ gameVendorId: 0x1002, amdAdapterPresent: true, intelAdapterPresent: false, nvidiaAdapterPresent: false }, true)
+  assert.equal(g.canInstallDlssFg(), false)
+  let invoked = 0
+  Object.assign(g, {
+    isBusyProcess: () => false,
+    invoke: async () => { invoked++; return g.packages },
+    setNotice: () => {},
+    updateChrome: () => {},
+  })
+  await launcherFunction('installRuntimeIds', g)(['streamline', 'mfg'])
+  assert.equal(invoked, 0)
 })
