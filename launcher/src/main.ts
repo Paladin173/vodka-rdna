@@ -4438,8 +4438,15 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   }
 }
 
+function checkRuntimeTarget(larpExe: string): boolean {
+  if (larpExe === config.paths.larpExe) return true
+  setNotice(t('The game executable changed during the runtime operation. Try again for the current executable.'), true)
+  return false
+}
+
 async function installRuntimeIds(ids: string[]): Promise<boolean> {
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return false
+  const larpExe = config.paths.larpExe
+  if (runtimeBusy || isBusyProcess() || !larpExe || !ids.length) return false
   runtimeBusy = true
   runtimeRequest++
   runtimeLoading = false
@@ -4447,14 +4454,15 @@ async function installRuntimeIds(ids: string[]): Promise<boolean> {
   updateChrome()
 
   try {
-    const larpExe = config.paths.larpExe
     for (const id of ids) {
       if (NVIDIA_RUNTIME_IDS.has(id) && !gpuDetectionComplete && !(await waitForHardwareRefresh())) return false
-      if (!checkRuntimeAvailability(id)) return false
+      if (!checkRuntimeTarget(larpExe) || !checkRuntimeAvailability(id)) return false
       runtimeProgress = { id, message: `Installing ${id}…`, bytes: 0, total: null }
       updateChrome()
       drawRuntimeProgress()
-      packages = await invoke<Package[]>('install_runtimes', { larpExe, id })
+      const next = await invoke<Package[]>('install_runtimes', { larpExe, id })
+      if (!checkRuntimeTarget(larpExe)) return false
+      packages = next
     }
     runtimesChecked = true
     setNotice('Installed and verified DLSS Frame Gen + MFG-Unlocker runtimes.')
@@ -4480,7 +4488,8 @@ async function installRuntimeIds(ids: string[]): Promise<boolean> {
 }
 
 async function runRuntimeAction(act: string, id?: string): Promise<void> {
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe) return
+  const larpExe = config.paths.larpExe
+  if (runtimeBusy || isBusyProcess() || !larpExe) return
   const packageId = act === 'import' ? id : act
   if (!checkRuntimeAvailability(packageId)) return
   let files: string[] = []
@@ -4496,7 +4505,7 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
       void refreshHardware()
       if (!(await waitForHardwareRefresh())) return
     }
-    if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !checkRuntimeAvailability(packageId)) return
+    if (runtimeBusy || isBusyProcess() || !checkRuntimeTarget(larpExe) || !checkRuntimeAvailability(packageId)) return
   }
 
   runtimeBusy = true
@@ -4513,12 +4522,11 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
   setNotice()
 
   try {
-    const larpExe = config.paths.larpExe
-    if (act === 'import') {
-      packages = await invoke<Package[]>('import_runtime', { larpExe, id, files })
-    } else {
-      packages = await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
-    }
+    const next = act === 'import'
+      ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
+      : await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    if (!checkRuntimeTarget(larpExe)) return
+    packages = next
     runtimesChecked = true
     setNotice(act === 'import' ? 'Verified and imported runtime files.' : 'Runtime installation complete.')
   } catch (error) {
@@ -5071,7 +5079,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
-      if ((await installRuntimeIds(toInstall)) && isNvidiaGpu()) {
+      const larpExe = config.paths.larpExe
+      if ((await installRuntimeIds(toInstall)) && checkRuntimeTarget(larpExe) && isNvidiaGpu()) {
         applyBestPreset()
       }
       break
@@ -5870,7 +5879,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
-    if (!starting && gpuDetectionComplete) void refreshHardware()
+    if (!starting) void refreshHardware()
   })
 
   window.setInterval(() => {

@@ -89,6 +89,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.": "游戏使用的 GPU 不是 NVIDIA GPU，因此 NVIDIA 运行库已锁定。",
   "Requires NVIDIA GPU": "需要 NVIDIA GPU",
   "This runtime needs a GPU that is not installed in this PC.": "此运行库需要的 GPU 未安装在本机中。",
+  "The game executable changed during the runtime operation. Try again for the current executable.": "运行库操作期间游戏可执行文件发生了变化。请针对当前可执行文件重试。",
   "Required": "必需",
   "All GPUs": "所有 GPU",
   "Could not identify which driver needs an update. Recheck PC Setup.": "无法确定需要更新哪个驱动程序。请重新检查电脑设置。",

@@ -525,6 +525,7 @@ function runtimeGlobals(hw, nvidiaAccess) {
     'isNvidiaGpu', 'isAmdGpu', 'isIntelGpu', 'hasKnownGameGpu', 'wantsXessRuntime',
     'runtimeCategory', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'canInstallRuntime',
     'checkRuntimeAvailability', 'canInstallDlssFg', 'coreRuntimes', 'refreshHardware', 'waitForHardwareRefresh',
+    'checkRuntimeTarget',
   ]) {
     globals[name] = launcherFunction(name, globals)
   }
@@ -664,9 +665,9 @@ test('NVIDIA import refreshes adapter presence after choosing files', async () =
   assert.match(notices.at(-1), /GPU that is not installed/)
 })
 
-test('DLSS FG install continues when a pending refresh confirms the same GPU', async () => {
+test('DLSS FG install waits for the newest refresh to confirm the same GPU', async () => {
   const g = runtimeGlobals({ gameVendorId: 0x10de, nvidiaAdapterPresent: true }, true)
-  let detected
+  const pending = []
   const calls = []
   Object.assign(g, {
     runtimeRequest: 0,
@@ -674,17 +675,13 @@ test('DLSS FG install continues when a pending refresh confirms the same GPU', a
     tab: 'Console',
     isBusyProcess: () => false,
     canUseNvidiaOnlySettings: () => g.gpuDetectionComplete,
+    detectHardware: () => {
+      g.gpuDetectionComplete = false
+      return new Promise(resolve => pending.push(resolve))
+    },
     invoke: async (cmd, args) => {
       calls.push(args.id)
-      if (args.id === 'streamline') {
-        g.gpuDetectionComplete = false
-        g.hardwareRefresh = new Promise(resolve => {
-          detected = () => {
-            g.gpuDetectionComplete = true
-            resolve(true)
-          }
-        })
-      }
+      if (args.id === 'streamline') void g.refreshHardware()
       return g.packages
     },
     setNotice: () => {},
@@ -694,9 +691,47 @@ test('DLSS FG install continues when a pending refresh confirms the same GPU', a
   const install = launcherFunction('installRuntimeIds', g)(['streamline', 'mfg'])
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls, ['streamline'])
-  detected()
+  void g.refreshHardware()
+  pending[0](false)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['streamline'])
+  g.gpuDetectionComplete = true
+  pending[1](true)
   assert.equal(await install, true)
   assert.deepEqual(calls, ['streamline', 'mfg'])
+})
+
+test('runtime operations stop and do not publish status when the executable changes', async () => {
+  for (const action of ['installRuntimeIds', 'runRuntimeAction']) {
+    const g = runtimeGlobals({ gameVendorId: 0x10de, nvidiaAdapterPresent: true }, true)
+    const newStatuses = [{ id: 'fsr', status: 'Missing' }]
+    const calls = []
+    const notices = []
+    Object.assign(g, {
+      runtimeRequest: 0,
+      tab: 'Console',
+      isBusyProcess: () => false,
+      invoke: async (cmd, args) => {
+        calls.push(args.id)
+        g.config.paths.larpExe = 'D:\\Other\\vodka.exe'
+        g.packages = newStatuses
+        return []
+      },
+      setNotice: (msg, error) => { if (error) notices.push(msg) },
+      updateChrome: () => {},
+      drawRuntimeProgress: () => {},
+    })
+    const run = launcherFunction(action, g)
+    if (action === 'installRuntimeIds') {
+      assert.equal(await run(['streamline', 'mfg']), false)
+      assert.deepEqual(calls, ['streamline'])
+    } else {
+      await run('fsr')
+      assert.deepEqual(calls, ['fsr'])
+    }
+    assert.equal(g.packages, newStatuses)
+    assert.match(notices.at(-1), /game executable changed/)
+  }
 })
 
 test('DLSS FG install stops before the next package if NVIDIA permission is lost', async () => {
