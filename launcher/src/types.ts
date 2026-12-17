@@ -186,6 +186,7 @@ export interface Hardware {
   gameVendorId: number | null
   amdAdapterPresent: boolean
   nvidiaAdapterPresent: boolean
+  intelAdapterPresent: boolean
   /** An AMD RX 9000 (RDNA 4) card: the memory tuning is on by default. */
   rdna4: boolean
   vramBytes: number | null

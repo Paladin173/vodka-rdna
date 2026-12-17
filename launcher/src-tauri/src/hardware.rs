@@ -14,6 +14,7 @@ pub struct Hardware {
     pub game_vendor_id: Option<u32>,
     pub amd_adapter_present: bool,
     pub nvidia_adapter_present: bool,
+    pub intel_adapter_present: bool,
     /// An AMD Radeon RX 9000 (RDNA 4) card ([`is_rdna4`]).
     pub rdna4: bool,
     pub vram_bytes: Option<usize>,
@@ -246,6 +247,7 @@ struct GameGpuDetection {
     vram_bytes: Option<usize>,
     amd_adapter_present: bool,
     nvidia_adapter_present: bool,
+    intel_adapter_present: bool,
 }
 
 #[cfg(windows)]
@@ -321,6 +323,7 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
         vram_bytes,
         amd_adapter_present: vendors.contains(&0x1002),
         nvidia_adapter_present: vendors.contains(&0x10de),
+        intel_adapter_present: vendors.contains(&0x8086),
     })
 }
 
@@ -334,6 +337,7 @@ pub fn detect_for_game(game_exe: &Path) -> Hardware {
         hardware.game_vendor_id = detection.vendor_id;
         hardware.amd_adapter_present = detection.amd_adapter_present;
         hardware.nvidia_adapter_present = detection.nvidia_adapter_present;
+        hardware.intel_adapter_present = detection.intel_adapter_present;
         if let (Some(gpu), Some(vendor_id), Some(vram_bytes)) =
             (detection.gpu, detection.vendor_id, detection.vram_bytes)
         {
@@ -463,6 +467,7 @@ pub fn detect() -> Hardware {
         game_vendor_id: None,
         amd_adapter_present: vendor_id == Some(0x1002),
         nvidia_adapter_present: vendor_id == Some(0x10de),
+        intel_adapter_present: vendor_id == Some(0x8086),
         rdna4,
         vram_bytes,
         ram_bytes,
@@ -485,6 +490,7 @@ pub fn detect() -> Hardware {
         game_vendor_id: None,
         amd_adapter_present: false,
         nvidia_adapter_present: false,
+        intel_adapter_present: false,
         rdna4: false,
         vram_bytes: None,
         ram_bytes: None,

@@ -489,3 +489,100 @@ test('driver action refuses an unrecognized check instead of opening the wrong v
   assert.equal(opened, false)
   assert.match(globals.setupResults.driver, /Could not identify/)
 })
+
+function runtimeGlobals(hw, nvidiaAccess) {
+  const pkg = (id, status = 'Missing') => ({ id, title: id, detail: '', folder: '', status, missing: [], mismatched: [] })
+  const source = readFileSync(sourcePath, 'utf8')
+  const constant = name => {
+    const m = source.match(new RegExp(`const ${name}[^=]*= ([\\s\\S]*?)\\n(?:\\]|\\})`))
+    return runInNewContext(`(${m[1]}\n${m[0].trimEnd().slice(-1)})`)
+  }
+  const globals = {
+    hardware: hw,
+    RUNTIME_CATEGORY_ORDER: constant('RUNTIME_CATEGORY_ORDER'),
+    RUNTIME_CATEGORIES: constant('RUNTIME_CATEGORIES'),
+    NVIDIA_RUNTIME_IDS: new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg']),
+    CORE_RUNTIME_IDS: new Set(['shaders', 'agility', 'sdl', 'fsr']),
+    canUseNvidiaOnlySettings: () => nvidiaAccess,
+    isAmdGpu: () => hw.gameVendorId === 0x1002,
+    isNvidiaGpu: () => hw.gameVendorId === 0x10de,
+    isIntelGpu: () => hw.gameVendorId === 0x8086,
+    packages: ['shaders', 'agility', 'sdl', 'dlss', 'dlss-rr', 'fsr', 'xess', 'streamline', 'mfg'].map(id =>
+      pkg(id, id === 'agility' ? 'Verified' : 'Missing')),
+    larpRootDir: () => 'C:\\Game',
+    runtimeHighlights: {},
+    runtimeBusy: false,
+    runtimeLoading: false,
+    config: { paths: { larpExe: 'C:\\Game\\vodka.exe' } },
+    runtimeFolderFor: () => '',
+    renderRuntimeBadgeHtml: s => s,
+    esc: String,
+    t: s => s,
+    icons: { download: '', upload: '', folder: '', refresh: '', copy: '' },
+  }
+  for (const name of ['runtimeCategory', 'isRuntimeCategoryAvailable', 'isRuntimeOffered', 'isNvidiaRuntimeLocked', 'coreRuntimes']) {
+    globals[name] = launcherFunction(name, globals)
+  }
+  return globals
+}
+
+const sections = html => [...html.matchAll(/data-runtime-category="(\w+)"/g)].map(m => m[1])
+
+test('runtimes are grouped Required, AMD, Intel, NVIDIA and vendor groups need that GPU', () => {
+  const all = runtimeGlobals({ gameVendorId: null, amdAdapterPresent: true, intelAdapterPresent: true, nvidiaAdapterPresent: true }, true)
+  const html = launcherFunction('renderRuntimes', all)()
+  assert.deepEqual(sections(html), ['required', 'amd', 'intel', 'nvidia'])
+  assert.match(html, /data-runtime-category="amd"[\s\S]*data-runtime="fsr"[\s\S]*data-runtime-category="intel"/)
+
+  const amdOnly = runtimeGlobals({ gameVendorId: 0x1002, amdAdapterPresent: true, intelAdapterPresent: false, nvidiaAdapterPresent: false }, false)
+  const amdHtml = launcherFunction('renderRuntimes', amdOnly)()
+  assert.deepEqual(sections(amdHtml), ['required', 'amd'])
+  assert.doesNotMatch(amdHtml, /data-runtime="(xess|dlss|streamline|mfg)"/)
+  assert.match(amdHtml, /Install All Missing \(3\)/)
+
+  const nvidiaOnly = runtimeGlobals({ gameVendorId: 0x10de, amdAdapterPresent: false, intelAdapterPresent: false, nvidiaAdapterPresent: true }, true)
+  const nvHtml = launcherFunction('renderRuntimes', nvidiaOnly)()
+  assert.deepEqual(sections(nvHtml), ['required', 'nvidia'])
+  assert.doesNotMatch(nvHtml, /data-runtime="fsr"/)
+  assert.match(nvHtml, /Install All Missing \(2\)/)
+})
+
+test('NVIDIA runtimes are grayed out on a mixed PC until NVIDIA settings are allowed', async () => {
+  const g = runtimeGlobals({ gameVendorId: null, amdAdapterPresent: true, intelAdapterPresent: false, nvidiaAdapterPresent: true }, false)
+  const html = launcherFunction('renderRuntimes', g)()
+  assert.match(html, /<article class="runtime-row is-locked">[\s\S]*?data-runtime="dlss"[^>]* disabled>/)
+  assert.match(html, /data-runtime="import" data-package="dlss"[^>]* disabled/)
+  assert.doesNotMatch(html, /data-package="fsr"[^>]* disabled/)
+
+  let invoked = 0
+  const notices = []
+  Object.assign(g, {
+    isBusyProcess: () => false,
+    invoke: async () => { invoked++; return g.packages },
+    setNotice: (msg, err) => notices.push([msg, err]),
+    open: async () => ['x.dll'],
+  })
+  const run = launcherFunction('runRuntimeAction', g)
+  await run('dlss')
+  await run('import', 'mfg')
+  await run('xess')
+  assert.equal(invoked, 0)
+  assert.equal(notices.length, 3)
+})
+
+test('Install All skips FidelityFX when no AMD GPU is installed', async () => {
+  const g = runtimeGlobals({ gameVendorId: 0x10de, amdAdapterPresent: false, intelAdapterPresent: false, nvidiaAdapterPresent: true }, true)
+  const calls = []
+  Object.assign(g, {
+    runtimeRequest: 0,
+    runtimesChecked: false,
+    tab: 'Console',
+    isBusyProcess: () => false,
+    invoke: async (cmd, args) => { calls.push(args.id); return g.packages },
+    setNotice: () => {},
+    updateChrome: () => {},
+    drawRuntimeProgress: () => {},
+  })
+  await launcherFunction('runRuntimeAction', g)('all')
+  assert.deepEqual(calls, ['shaders', 'sdl'])
+})

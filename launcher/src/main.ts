@@ -330,10 +330,53 @@ function renderCpuFact(): string {
 }
 
 /** What "Install All Missing" fetches (runtimes.rs install(): keep the two in step). DLSS, Streamline,
- *  MFG-Unlocker and XeSS are optional single installs on vodka-rdna. */
+ *  MFG-Unlocker and XeSS are optional single installs on vodka-rdna. FSR is listed under AMD but stays
+ *  in the core install because the FSR upscaler and fallback frame generator run on any GPU. */
 const CORE_RUNTIME_IDS = new Set(['shaders', 'agility', 'sdl', 'fsr'])
 function coreRuntimes(): Package[] {
-  return packages.filter(p => CORE_RUNTIME_IDS.has(p.id))
+  return packages.filter(p => CORE_RUNTIME_IDS.has(p.id) && isRuntimeOffered(p.id))
+}
+
+type RuntimeCategory = 'required' | 'all' | 'amd' | 'nvidia' | 'intel'
+const RUNTIME_CATEGORY_ORDER: { id: RuntimeCategory; label: string }[] = [
+  { id: 'required', label: 'Required' },
+  { id: 'all', label: 'All GPUs' },
+  { id: 'amd', label: 'AMD' },
+  { id: 'intel', label: 'Intel' },
+  { id: 'nvidia', label: 'NVIDIA' },
+]
+const RUNTIME_CATEGORIES: Record<string, RuntimeCategory> = {
+  shaders: 'required',
+  agility: 'required',
+  sdl: 'required',
+  fsr: 'amd',
+  xess: 'intel',
+  dlss: 'nvidia',
+  'dlss-rr': 'nvidia',
+  'dlss-int8': 'nvidia',
+  streamline: 'nvidia',
+  mfg: 'nvidia',
+}
+function runtimeCategory(id: string): RuntimeCategory {
+  return RUNTIME_CATEGORIES[id] ?? 'all'
+}
+
+/** Vendor runtimes are only offered when an adapter from that vendor is installed. */
+function isRuntimeCategoryAvailable(category: RuntimeCategory): boolean {
+  if (category === 'amd') return hardware?.amdAdapterPresent === true || isAmdGpu()
+  if (category === 'nvidia') return hardware?.nvidiaAdapterPresent === true || isNvidiaGpu()
+  if (category === 'intel') return hardware?.intelAdapterPresent === true || isIntelGpu()
+  return true
+}
+
+function isRuntimeOffered(id: string | undefined): boolean {
+  return !id || isRuntimeCategoryAvailable(runtimeCategory(id))
+}
+
+/** Packages that only work on an NVIDIA GPU; locked with the other NVIDIA-only settings. */
+const NVIDIA_RUNTIME_IDS = new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg'])
+function isNvidiaRuntimeLocked(id: string | undefined): boolean {
+  return !!id && NVIDIA_RUNTIME_IDS.has(id) && !canUseNvidiaOnlySettings()
 }
 
 function isNvidiaGpu(): boolean {
@@ -1090,9 +1133,10 @@ function getTopbarSubtitle(): string {
         : t('{0} / {1} enabled · loaded before the game starts', enabledCount, total)
     }
     case 'Runtimes': {
-      const verified = packages.filter(p => p.status === 'Verified').length
+      const offered = packages.filter(p => isRuntimeOffered(p.id))
+      const verified = offered.filter(p => p.status === 'Verified').length
       return runtimesChecked
-        ? `${verified} / ${packages.length} verified · SHA-256`
+        ? `${verified} / ${offered.length} verified · SHA-256`
         : 'Signed runtimes & MFG-Unlocker'
     }
     case 'Console':
@@ -1270,7 +1314,13 @@ function updateChrome(): void {
       isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe || driverBlocked || gpuSafetyBlocked || nvidiaBlocked
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-runtime]')) {
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || btn.dataset.unavailable === 'true'
+    btn.disabled =
+      isBusyProcess() ||
+      runtimeBusy ||
+      updateInstalling ||
+      btn.dataset.unavailable === 'true' ||
+      !isRuntimeOffered(btn.dataset.package ?? (btn.dataset.runtime === 'all' ? undefined : btn.dataset.runtime)) ||
+      isNvidiaRuntimeLocked(btn.dataset.package ?? btn.dataset.runtime)
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action="install-dlss-fg"]')) {
     btn.disabled =
@@ -1592,7 +1642,7 @@ function renderXessBannerOnPlay(): string {
   const fgActive = fg !== 'default' && fg !== 'off'
   const gen = effectiveFrameGenerator()
   const wantsXess = up === 'xess' || (fgActive && gen === 'xess')
-  if (!wantsXess) return ''
+  if (!wantsXess || !isRuntimeOffered('xess')) return ''
   const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')
   if (!missing) return ''
   const unavailable = !config.paths.larpExe
@@ -2126,7 +2176,7 @@ function renderDlssRuntimeCallouts(): string {
   const unavailable = !config.paths.larpExe
   const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
   return features
-    .filter(({ enabled, id }) => enabled && packages.some(pkg => pkg.id === id && pkg.status === 'Missing'))
+    .filter(({ enabled, id }) => enabled && isRuntimeOffered(id) && packages.some(pkg => pkg.id === id && pkg.status === 'Missing'))
     .map(({ id, label }) => `
       <div class="callout" role="note">
         <div class="callout-body">
@@ -3486,12 +3536,11 @@ function renderRuntimeBadgeHtml(status: string): string {
 function renderRuntimes(): string {
   const root = larpRootDir()
   const missingCount = coreRuntimes().filter(p => p.status === 'Missing').length
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
+  const usablePackages = packages.filter(p => isRuntimeOffered(p.id) && !isNvidiaRuntimeLocked(p.id))
+  const verifiedCount = usablePackages.filter(p => p.status === 'Verified').length
   const canInstallAll = missingCount > 0 && !!config.paths.larpExe
 
-  const listHtml = packages.length
-    ? packages
-        .map(pkg => {
+  const renderRow = (pkg: Package): string => {
           const isDownloading = runtimeBusy && runtimeProgress?.id === pkg.id
           const status = isDownloading ? 'Downloading' : pkg.status
           const installLabel = pkg.status === 'Installed' ? 'Repair' : 'Install'
@@ -3507,15 +3556,18 @@ function renderRuntimes(): string {
                   : 'hollow'
           const missingNote = pkg.missing.length ? `Missing: ${pkg.missing.join(', ')}` : ''
           const mismatchNote = pkg.mismatched.length ? `SHA-256 differs: ${pkg.mismatched.join(', ')}` : ''
+          const locked = isNvidiaRuntimeLocked(pkg.id)
+          const lockedAttr = locked ? ' disabled' : ''
 
           return `
-            <article class="runtime-row">
+            <article class="runtime-row${locked ? ' is-locked' : ''}">
               <div class="runtime-info">
                 <div class="runtime-title-line">
                   <span class="dot ${dotCls}" id="rt-dot-${esc(pkg.id)}"></span>
                   <h2 class="runtime-title">${esc(pkg.title)}</h2>
                   ${highlight ? `<span class="runtime-tag">${esc(highlight)}</span>` : ''}
                   <span class="runtime-folder-tag">${esc(folderDisp)}</span>
+                  ${locked ? `<span class="runtime-tag setup-tag-warn" title="${esc(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'))}">${esc(t('Requires NVIDIA GPU'))}</span>` : ''}
                 </div>
                 <p class="runtime-detail">${esc(pkg.detail)}</p>
                 ${missingNote ? `<p class="runtime-files-note">${esc(missingNote)}</p>` : ''}
@@ -3525,10 +3577,10 @@ function renderRuntimes(): string {
                 <span class="verify-badge" id="badge-${esc(pkg.id)}" data-status="${esc(status)}">${renderRuntimeBadgeHtml(status)}</span>
                 ${
                   pkg.status !== 'Verified'
-                    ? `<button type="button" class="btn sm primary" data-runtime="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}">${icons.download}<span>${installLabel}</span></button>`
+                    ? `<button type="button" class="btn sm primary" data-runtime="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}"${lockedAttr}>${icons.download}<span>${installLabel}</span></button>`
                     : ''
                 }
-                <button type="button" class="btn sm" data-runtime="import" data-package="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}" title="Import local verified files">
+                <button type="button" class="btn sm" data-runtime="import" data-package="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}"${lockedAttr} title="Import local verified files">
                   ${icons.upload}<span>Import</span>
                 </button>
                 <button type="button" class="btn sm ghost" data-open-runtime-folder="${esc(pkg.id)}" ${!root ? 'disabled' : ''} title="Open ${esc(runtimeFolderFor(pkg) || 'runtime folder')}">
@@ -3545,7 +3597,18 @@ function renderRuntimes(): string {
                 </div>
               </div>
             </article>`
-        })
+  }
+  const visiblePackages = packages.filter(pkg => isRuntimeOffered(pkg.id))
+  const listHtml = visiblePackages.length
+    ? RUNTIME_CATEGORY_ORDER.map(({ id, label }) => {
+        const rows = visiblePackages.filter(pkg => runtimeCategory(pkg.id) === id)
+        if (!rows.length) return ''
+        return `
+          <div class="runtime-group" data-runtime-category="${id}">
+            <h3 class="adv-group-title runtime-group-title">${esc(t(label))}</h3>
+            ${rows.map(renderRow).join('')}
+          </div>`
+      })
         .join('')
     : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure vodka.exe first to inspect runtimes.'}</div>`
 
@@ -3556,8 +3619,8 @@ function renderRuntimes(): string {
           <div class="runtimes-summary-top">
             <span class="card-title">Verified Runtimes &amp; MFG-Unlocker</span>
             <span class="readiness-pill">
-              <span class="dot ${verifiedCount === packages.length && packages.length > 0 ? 'ok' : 'warn'}"></span>
-              <span>${verifiedCount}/${packages.length || 8} Verified</span>
+              <span class="dot ${verifiedCount === usablePackages.length && usablePackages.length > 0 ? 'ok' : 'warn'}"></span>
+              <span>${verifiedCount}/${usablePackages.length || 8} Verified</span>
             </span>
           </div>
           <div class="runtimes-dir">
@@ -4036,6 +4099,8 @@ async function refreshHardware(background = false): Promise<boolean> {
         updateQuickGraphics()
       } else if (tab === 'Settings') {
         refreshSettingsViewPreservingFocus()
+      } else if (tab === 'Runtimes') {
+        renderPane()
       }
     }
     if (!hasKnownGameGpu() && !settingsLoadFailure && (!background || changed)) {
@@ -4382,6 +4447,14 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
 
 async function runRuntimeAction(act: string, id?: string): Promise<void> {
   if (runtimeBusy || isBusyProcess() || !config.paths.larpExe) return
+  if (isNvidiaRuntimeLocked(act === 'import' ? id : act)) {
+    setNotice(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'), true)
+    return
+  }
+  if (!isRuntimeOffered(act === 'import' ? id : act === 'all' ? undefined : act)) {
+    setNotice(t('This runtime needs a GPU that is not installed in this PC.'), true)
+    return
+  }
   let files: string[] = []
   if (act === 'import') {
     const selection = await open({
@@ -4408,10 +4481,19 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
 
   try {
     const larpExe = config.paths.larpExe
-    packages =
-      act === 'import'
-        ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
-        : await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    if (act === 'import') {
+      packages = await invoke<Package[]>('import_runtime', { larpExe, id, files })
+    } else if (act === 'all' && !isRuntimeOffered('fsr')) {
+      // The backend's install-all includes FidelityFX; without an AMD adapter, install the rest one by one.
+      const ids = coreRuntimes().filter(p => p.status !== 'Verified').map(p => p.id)
+      for (const runtimeId of ids) {
+        runtimeProgress = { id: runtimeId, message: 'Preparing…', bytes: 0, total: null }
+        drawRuntimeProgress()
+        packages = await invoke<Package[]>('install_runtimes', { larpExe, id: runtimeId })
+      }
+    } else {
+      packages = await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    }
     runtimesChecked = true
     setNotice(act === 'import' ? 'Verified and imported runtime files.' : 'Runtime installation complete.')
   } catch (error) {
