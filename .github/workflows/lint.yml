@@ -27,9 +27,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - run: npm install --prefix launcher --ignore-scripts --no-audit --no-fund --no-package-lock
-      - run: npm test --prefix launcher
-      - run: npm run build --prefix launcher
+      # Install exactly what launcher/pnpm-lock.yaml pins (the release build uses pnpm too).
+      - run: corepack enable
+      - run: corepack prepare pnpm@10 --activate
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: launcher
+      - run: pnpm test
+        working-directory: launcher
+      - run: pnpm build
+        working-directory: launcher
 
   black:
     name: Black (Python format)

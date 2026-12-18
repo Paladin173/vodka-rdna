@@ -184,6 +184,8 @@ export interface Hardware {
   vendorId: number | null
   gameGpu: string | null
   gameVendorId: number | null
+  /** The game vendor is the high-performance adapter's, assumed because no GPU preference is set. */
+  gameGpuAssumed: boolean
   amdAdapterPresent: boolean
   nvidiaAdapterPresent: boolean
   intelAdapterPresent: boolean

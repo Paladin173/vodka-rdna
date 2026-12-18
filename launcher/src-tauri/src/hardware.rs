@@ -12,6 +12,9 @@ pub struct Hardware {
     /// Adapter name selected for this executable, when it can be identified.
     pub game_gpu: Option<String>,
     pub game_vendor_id: Option<u32>,
+    /// `game_vendor_id` is the high-performance adapter's vendor, assumed because the adapters
+    /// disagree and the game has no explicit Windows GPU preference.
+    pub game_gpu_assumed: bool,
     pub amd_adapter_present: bool,
     pub nvidia_adapter_present: bool,
     pub intel_adapter_present: bool,
@@ -32,6 +35,7 @@ impl Hardware {
     pub fn amd_driver_blocked(&self) -> bool {
         should_block_amd_driver(
             self.game_vendor_id,
+            self.game_gpu_assumed,
             self.vendor_id,
             self.amd_adapter_present,
             self.amd_driver_ok,
@@ -240,15 +244,37 @@ fn resolve_game_vendor(vendors: &[u32], preferred_vendor: Option<u32>) -> Option
         .or_else(|| common_adapter_vendor(vendors))
 }
 
+/// The game vendor, and whether it was assumed. An explicit preference or one common vendor
+/// is certain; otherwise (mixed adapters, no preference) the high-performance adapter's vendor is
+/// assumed, as Windows and D3D12 pick it on hybrid laptops, so an RTX + iGPU laptop is not
+/// treated as having no usable NVIDIA GPU.
+#[cfg(any(windows, test))]
+fn resolve_game_vendor_or_assume(
+    vendors: &[u32],
+    preferred_vendor: Option<u32>,
+    high_performance_vendor: Option<u32>,
+) -> (Option<u32>, bool) {
+    if let Some(vendor) = resolve_game_vendor(vendors, preferred_vendor) {
+        return (Some(vendor), false);
+    }
+    match high_performance_vendor.filter(|vendor| vendors.contains(vendor)) {
+        Some(vendor) => (Some(vendor), true),
+        None => (None, false),
+    }
+}
+
+/// An assumed vendor is not proof the game avoids the AMD adapter, so the driver gate still
+/// applies whenever an AMD adapter is present.
 #[cfg(any(windows, test))]
 fn should_block_amd_driver(
     game_vendor_id: Option<u32>,
+    game_gpu_assumed: bool,
     primary_vendor_id: Option<u32>,
     amd_adapter_present: bool,
     amd_driver_ok: bool,
 ) -> bool {
     let may_use_amd = game_vendor_id == Some(0x1002)
-        || (game_vendor_id.is_none()
+        || ((game_vendor_id.is_none() || game_gpu_assumed)
             && (amd_adapter_present || primary_vendor_id == Some(0x1002)));
     may_use_amd && !amd_driver_ok
 }
@@ -257,6 +283,7 @@ fn should_block_amd_driver(
 struct GameGpuDetection {
     gpu: Option<String>,
     vendor_id: Option<u32>,
+    assumed: bool,
     vram_bytes: Option<usize>,
     amd_adapter_present: bool,
     nvidia_adapter_present: bool,
@@ -277,7 +304,7 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
     let preference = gpu_preference(game_exe);
     // SAFETY: DXGI returns owned COM interfaces and adapter descriptors; no raw pointers escape
     // this block, and each interface stays alive for the duration of its query.
-    let (adapters, preferred_adapter) = unsafe {
+    let (adapters, preferred_adapter, high_performance_adapter) = unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut adapters = Vec::new();
         for index in 0.. {
@@ -294,13 +321,9 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
                 adapters.push(desc);
             }
         }
-        let preferred = preference.and_then(|preference| {
-            let factory6: IDXGIFactory6 = factory.cast().ok()?;
-            let preference = match preference {
-                1 => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
-                2 => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                _ => return None,
-            };
+        let factory6: Option<IDXGIFactory6> = factory.cast().ok();
+        let first_real = |preference| {
+            let factory6 = factory6.as_ref()?;
             (0..)
                 .map_while(|index| {
                     factory6
@@ -313,18 +336,29 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
                         && (desc.DedicatedVideoMemory > 0
                             || matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086))
                 })
+        };
+        let preferred = preference.and_then(|preference| match preference {
+            1 => first_real(DXGI_GPU_PREFERENCE_MINIMUM_POWER),
+            2 => first_real(DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE),
+            _ => None,
         });
-        (adapters, preferred)
+        let high_performance = first_real(DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE);
+        (adapters, preferred, high_performance)
     };
     let vendors: Vec<_> = adapters.iter().map(|adapter| adapter.VendorId).collect();
-    let vendor_id = resolve_game_vendor(
+    let (vendor_id, assumed) = resolve_game_vendor_or_assume(
         &vendors,
         preference.and_then(|_| preferred_adapter.as_ref().map(|adapter| adapter.VendorId)),
+        high_performance_adapter.as_ref().map(|adapter| adapter.VendorId),
     );
-    // With no explicit preference but one vendor across every adapter (for example an AMD iGPU
-    // plus an AMD dGPU), report the adapter with the most dedicated memory so the name, VRAM and
-    // preset tier describe a real game GPU instead of staying at the primary adapter's values.
+    // Explicit preference first. Otherwise, with one vendor across every adapter (for example an
+    // AMD iGPU plus an AMD dGPU), report the adapter with the most dedicated memory so the name,
+    // VRAM and preset tier describe a real game GPU. With mixed vendors, use the assumed
+    // high-performance adapter.
     let selected = preferred_adapter.as_ref().or_else(|| {
+        if assumed {
+            return high_performance_adapter.as_ref();
+        }
         let memory: Vec<_> = adapters
             .iter()
             .map(|adapter| (adapter.VendorId, adapter.DedicatedVideoMemory))
@@ -340,6 +374,7 @@ fn detect_game_gpu(game_exe: &Path) -> Option<GameGpuDetection> {
     Some(GameGpuDetection {
         gpu,
         vendor_id,
+        assumed,
         vram_bytes,
         amd_adapter_present: vendors.contains(&0x1002),
         nvidia_adapter_present: vendors.contains(&0x10de),
@@ -355,6 +390,7 @@ pub fn detect_for_game(game_exe: &Path) -> Hardware {
     if let Some(detection) = detect_game_gpu(game_exe) {
         hardware.game_gpu = detection.gpu.clone();
         hardware.game_vendor_id = detection.vendor_id;
+        hardware.game_gpu_assumed = detection.assumed;
         hardware.amd_adapter_present = detection.amd_adapter_present;
         hardware.nvidia_adapter_present = detection.nvidia_adapter_present;
         hardware.intel_adapter_present = detection.intel_adapter_present;
@@ -485,6 +521,7 @@ pub fn detect() -> Hardware {
         vendor_id,
         game_gpu: None,
         game_vendor_id: None,
+        game_gpu_assumed: false,
         amd_adapter_present: vendor_id == Some(0x1002),
         nvidia_adapter_present: vendor_id == Some(0x10de),
         intel_adapter_present: vendor_id == Some(0x8086),
@@ -508,6 +545,7 @@ pub fn detect() -> Hardware {
         vendor_id: None,
         game_gpu: None,
         game_vendor_id: None,
+        game_gpu_assumed: false,
         amd_adapter_present: false,
         nvidia_adapter_present: false,
         intel_adapter_present: false,
@@ -527,7 +565,7 @@ pub fn detect() -> Hardware {
 #[cfg(test)]
 mod tests {
     use super::{
-        common_adapter_vendor, is_rdna4, largest_adapter_of_vendor, parse_gpu_preference, resolve_game_vendor,
+        common_adapter_vendor, is_rdna4, largest_adapter_of_vendor, resolve_game_vendor_or_assume, parse_gpu_preference, resolve_game_vendor,
         should_block_amd_driver,
     };
 
@@ -555,10 +593,10 @@ mod tests {
 
     #[test]
     fn amd_driver_gate_covers_unverified_mixed_adapter_systems() {
-        assert!(should_block_amd_driver(None, Some(0x10de), true, false));
-        assert!(should_block_amd_driver(None, Some(0x1002), false, false));
-        assert!(!should_block_amd_driver(Some(0x10de), Some(0x1002), true, false));
-        assert!(!should_block_amd_driver(None, Some(0x10de), true, true));
+        assert!(should_block_amd_driver(None, false, Some(0x10de), true, false));
+        assert!(should_block_amd_driver(None, false, Some(0x1002), false, false));
+        assert!(!should_block_amd_driver(Some(0x10de), false, Some(0x1002), true, false));
+        assert!(!should_block_amd_driver(None, false, Some(0x10de), true, true));
     }
 
     #[test]
@@ -573,6 +611,35 @@ mod tests {
         // An explicit vendor ignores larger adapters from other vendors.
         assert_eq!(largest_adapter_of_vendor(&mixed, Some(0x10de)), Some(1));
         assert_eq!(largest_adapter_of_vendor(&[], Some(0x1002)), None);
+    }
+
+    #[test]
+    fn mixed_adapters_without_a_preference_assume_the_high_performance_vendor() {
+        let mixed = [0x8086, 0x10de];
+        assert_eq!(
+            resolve_game_vendor_or_assume(&mixed, None, Some(0x10de)),
+            (Some(0x10de), true)
+        );
+        // An explicit preference is certain, not assumed.
+        assert_eq!(
+            resolve_game_vendor_or_assume(&mixed, Some(0x8086), Some(0x10de)),
+            (Some(0x8086), false)
+        );
+        // One common vendor is certain, not assumed.
+        assert_eq!(
+            resolve_game_vendor_or_assume(&[0x1002, 0x1002], None, Some(0x1002)),
+            (Some(0x1002), false)
+        );
+        // No usable high-performance adapter leaves the vendor unknown.
+        assert_eq!(resolve_game_vendor_or_assume(&mixed, None, None), (None, false));
+        assert_eq!(resolve_game_vendor_or_assume(&mixed, None, Some(0x1002)), (None, false));
+    }
+
+    #[test]
+    fn assumed_nvidia_still_gates_an_old_amd_driver_when_an_amd_adapter_exists() {
+        assert!(should_block_amd_driver(Some(0x10de), true, Some(0x10de), true, false));
+        assert!(!should_block_amd_driver(Some(0x10de), true, Some(0x10de), false, false));
+        assert!(!should_block_amd_driver(Some(0x10de), false, Some(0x10de), true, false));
     }
 
     #[test]

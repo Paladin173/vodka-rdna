@@ -139,6 +139,49 @@ test('mixed-vendor AMD hardware keeps the driver gate when the game GPU is unkno
   assert.equal(isBlocked(), false)
 })
 
+test('an assumed NVIDIA game GPU still keeps the AMD driver gate', () => {
+  const globals = {
+    hardware: {
+      gameVendorId: 0x10de,
+      gameGpuAssumed: true,
+      vendorId: 0x10de,
+      amdAdapterPresent: true,
+      amdDriverOk: false,
+    },
+  }
+  const isBlocked = launcherFunction('isDriverBlocked', globals)
+  assert.equal(isBlocked(), true)
+  globals.hardware.gameGpuAssumed = false
+  assert.equal(isBlocked(), false)
+  globals.hardware.gameGpuAssumed = true
+  globals.hardware.amdDriverOk = true
+  assert.equal(isBlocked(), false)
+})
+
+test('clearing NVIDIA-only settings resets saved launch and title values', () => {
+  const saved = []
+  const globals = {
+    config: { launch: { useMfgUnlocker: true, mfgUnlocker: 'x.dll', dlssPreset: 'k', dlssInt8: 'on' } },
+    values: { upscaler: 'dlss', reflex: 'on', frame_generation: '2x' },
+    pendingSettingWrites: { ray_reconstruction: 'on' },
+    isNvidiaOnlySettingActivation: (key, value) =>
+      (key === 'upscaler' && value === 'dlss') ||
+      (key === 'reflex' && value === 'on') ||
+      (key === 'ray_reconstruction' && value === 'on'),
+    saveConfig: async () => {},
+    saveTitleSetting: (key, value) => saved.push([key, value]),
+    setNotice: () => {},
+    tab: 'Play',
+    updateQuickGraphics: () => {},
+    refreshSettingsViewPreservingFocus: () => {},
+    updateChrome: () => {},
+    t: s => s,
+  }
+  launcherFunction('clearNvidiaOnlySettings', globals)()
+  assert.deepEqual(globals.config.launch, { useMfgUnlocker: false, mfgUnlocker: '', dlssPreset: 'default', dlssInt8: 'off' })
+  assert.deepEqual(saved, [['upscaler', 'default'], ['reflex', 'off'], ['ray_reconstruction', 'off']])
+})
+
 test('mixed-vendor NVIDIA hardware offers opt-in only after explicit acknowledgement', () => {
   const globals = {
     gpuDetectionComplete: true,

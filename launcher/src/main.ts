@@ -441,6 +441,23 @@ function hasEnabledNvidiaOnlySettings(): boolean {
   )
 }
 
+/** Turns off every saved NVIDIA-only setting so Play is no longer blocked on a non-NVIDIA game GPU. */
+function clearNvidiaOnlySettings(): void {
+  config.launch.useMfgUnlocker = false
+  config.launch.mfgUnlocker = ''
+  config.launch.dlssPreset = 'default'
+  config.launch.dlssInt8 = 'off'
+  void saveConfig('NVIDIA-only settings cleared').catch(() => undefined)
+  for (const [key, value] of Object.entries({ ...values, ...pendingSettingWrites })) {
+    if (typeof value !== 'string' || !isNvidiaOnlySettingActivation(key, value)) continue
+    saveTitleSetting(key, key === 'reflex' || key === 'ray_reconstruction' ? 'off' : 'default')
+  }
+  setNotice(t('Cleared the saved NVIDIA-only settings.'))
+  if (tab === 'Play') updateQuickGraphics()
+  else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+  updateChrome()
+}
+
 function isGpuSafetyReady(): boolean {
   return gpuDetectionComplete && initialSettingsLoaded
 }
@@ -575,7 +592,9 @@ function isDriverBlocked(): boolean {
   const amdAdapterPresent =
     hardware.amdAdapterPresent || (gameVendorId == null && hardware.vendorId === 0x1002)
   const gameUsesAmd = gameVendorId === 0x1002
-  return (gameUsesAmd || (gameVendorId == null && amdAdapterPresent)) && !hardware.amdDriverOk
+  // An assumed vendor does not prove the game avoids an installed AMD adapter.
+  const unverified = gameVendorId == null || hardware.gameGpuAssumed === true
+  return (gameUsesAmd || (unverified && amdAdapterPresent)) && !hardware.amdDriverOk
 }
 
 function maxUnlockedRank(): number {
@@ -1326,12 +1345,12 @@ function updateChrome(): void {
     quickLaunch.classList.toggle('is-running', isRunning)
     quickLaunch.disabled =
       stopping || starting || runtimeBusy || updateInstalling || (!isRunning && (!ready || driverBlocked || !isGpuSafetyReady()))
-    quickLaunch.title = !isRunning && !isGpuSafetyReady()
-      ? t('Waiting for GPU detection and game settings to load.')
-      : !isRunning && driverBlocked
-        ? t('Update AMD Adrenalin driver to {0}+ before launching', hardware?.minAmdDriver ?? '26.11.2')
-        : !isRunning && !ready
-          ? 'Finish setup on the Play page first'
+    quickLaunch.title = !isRunning && !ready
+      ? 'Finish setup on the Play page first'
+      : !isRunning && !isGpuSafetyReady()
+        ? t('Waiting for GPU detection and game settings to load.')
+        : !isRunning && driverBlocked
+          ? t('Update AMD Adrenalin driver to {0}+ before launching', hardware?.minAmdDriver ?? '26.11.2')
           : ''
   }
 
@@ -4390,6 +4409,7 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
           t('NVIDIA-only settings are enabled, but the game GPU is not confirmed as NVIDIA.') + ' ' +
           t('Clear those settings or enable the NVIDIA-only opt-in before launching.'),
           true,
+          [{ label: t('Clear NVIDIA settings'), action: 'clear-nvidia-settings', primary: true }],
         )
         return
       }
@@ -5099,6 +5119,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'reload-settings':
       await refreshSettings(true)
+      break
+    case 'clear-nvidia-settings':
+      clearNvidiaOnlySettings()
       break
     case 'reload-bindings':
       capturingBind = null

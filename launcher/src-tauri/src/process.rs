@@ -180,8 +180,9 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
 /// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
-fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
-    let is_nvidia = crate::hardware::detect_for_game(exe).game_vendor_id == Some(0x10de);
+fn ensure_nvprofile(exe: &Path, root: &Path, game_vendor_id: Option<u32>, output: &mut Output) {
+    // The vendor was detected once for this launch; detecting again would run DXGI and reg.exe twice more.
+    let is_nvidia = game_vendor_id == Some(0x10de);
     if !is_nvidia || !exe.is_file() {
         return;
     }
@@ -1051,7 +1052,12 @@ impl Runner {
                 sync_latest_og_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
-                ensure_nvprofile(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root, output);
+                ensure_nvprofile(
+                    &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized),
+                    root,
+                    game_vendor_id,
+                    output,
+                );
                 let update_recompile = recompile_marker.is_file();
                 if update_recompile || first_start_prepare(root, &config.paths.cache_dir) {
                     self.prepare_before_play(
