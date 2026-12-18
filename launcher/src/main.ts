@@ -129,7 +129,7 @@ const WINDOW_STATS_GROUPS: {
       { key: 'windowStatsFps', label: 'FPS' },
       { key: 'windowStatsFrameTime', label: 'Frame Time / Lag' },
       { key: 'windowStatsDraws', label: 'Draw Calls / Frame' },
-      { key: 'windowStatsResolution', label: 'Resolution' },
+      { key: 'windowStatsResolution', label: 'Window Resolution' },
     ],
   },
 ]
@@ -142,7 +142,7 @@ const WINDOW_STATS_METRIC_LABELS: Partial<Record<keyof LaunchOptions, string>> =
   windowStatsFps: 'FPS',
   windowStatsFrameTime: 'Frame Time / Lag',
   windowStatsDraws: 'Draw Calls / Frame',
-  windowStatsResolution: 'Resolution',
+  windowStatsResolution: 'Window Resolution',
 }
 
 const TITLE_CASE: Values = {
