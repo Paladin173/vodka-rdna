@@ -14679,12 +14679,25 @@ struct Meter {
     intervals: Vec<u32>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
+    show_window_stats: bool,
+    window_stats_metrics: crate::window_stats::MetricSelection,
+    window_stats: Option<crate::window_stats::Worker>,
+    /// The adapter's performance-counter LUID and dedicated memory, read once.
+    adapter_info: Option<(Option<String>, u64)>,
     plots: Plots,
 }
 
 impl Meter {
     fn new() -> Self {
         let now = std::time::Instant::now();
+        let show_window_stats = std::env::var("LARP_WINDOW_STATS").map_or(false, |value| {
+            !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
+        });
+        let window_stats_metrics = crate::window_stats::MetricSelection::from_env();
+        let window_stats = (show_window_stats
+            && (window_stats_metrics.cpu || window_stats_metrics.ram || window_stats_metrics.gpu))
+            .then(crate::window_stats::Worker::new)
+            .flatten();
         Meter {
             since: now,
             frames: 0,
@@ -14695,6 +14708,10 @@ impl Meter {
             presented: None,
             intervals: Vec::new(),
             caption: None,
+            show_window_stats,
+            window_stats_metrics,
+            window_stats,
+            adapter_info: None,
             plots: Plots::new(),
         }
     }
@@ -14733,7 +14750,7 @@ impl Meter {
     }
 
     /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
+    fn frame(&mut self, host: &Host, hwnd: HWND) {
         let now = std::time::Instant::now();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
         let drawn_now = crate::draw::drawn();
@@ -15082,16 +15099,65 @@ impl Meter {
             }
         }
         if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
+            self.caption = Some({
+                let mut buffer = vec![0u16; 512];
+                // SAFETY: a window handle and a buffer of that length.
+                let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
+                buffer.truncate(n.max(0) as usize);
+                buffer
+            });
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        let readings = if self.show_window_stats {
+            let metrics = self.window_stats_metrics;
+            let (luid, adapter_memory) = self.adapter_info.get_or_insert_with(|| {
+                let luid = host.adapter.as_ref().and_then(|adapter| {
+                    // SAFETY: querying the live adapter descriptor.
+                    let desc = unsafe { adapter.GetDesc1().ok()? };
+                    Some(format!(
+                        "luid_0x{:08x}_0x{:08x}",
+                        desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart
+                    ))
+                });
+                (luid, host.adapter_memory())
+            });
+            let adapter_luid = if metrics.gpu { luid.clone() } else { None };
+            let adapter_memory = *adapter_memory;
+            let vram = metrics
+                .vram
+                .then(|| host.video_memory_groups().map(|memory| (memory[0][1], adapter_memory)))
+                .flatten();
+            let resolution = if metrics.resolution {
+                let mut client = RECT::default();
+                // SAFETY: the window handle is live and the output rectangle is writable.
+                unsafe { GetClientRect(hwnd, &mut client).ok() }
+                    .filter(|_| client.right > client.left && client.bottom > client.top)
+                    .map(|_| ((client.right - client.left) as u32, (client.bottom - client.top) as u32))
+            } else {
+                None
+            };
+            let mut readings = self.window_stats.as_mut().map_or_else(
+                crate::window_stats::Readings::default,
+                |worker| worker.sample(metrics, adapter_luid),
+            );
+            readings.vram = vram;
+            readings.resolution = resolution;
+            readings
+        } else {
+            crate::window_stats::Readings::default()
+        };
+        let text = crate::window_stats::format_title(
+            &String::from_utf16_lossy(caption),
+            self.show_window_stats,
+            self.window_stats_metrics,
+            crate::window_stats::FrameStats {
+                fps,
+                frame_ms: ms,
+                draws,
+                readings,
+            },
+        );
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -15108,7 +15174,8 @@ impl Meter {
                         match next {
                             // SAFETY: a window handle and a NUL-terminated text.
                             Some((hwnd, text)) => unsafe {
-                                let _ = SetWindowTextW(HWND(hwnd as *mut _), PCWSTR(text.as_ptr()));
+                                let hwnd = HWND(hwnd as *mut _);
+                                let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
                             },
                             None => std::thread::sleep(std::time::Duration::from_millis(100)),
                         }
@@ -15251,7 +15318,8 @@ impl Host {
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, p.flip_queue.as_ref());
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
-            p.meter.frame(p.hwnd);
+            let hwnd = p.hwnd;
+            p.meter.frame(self, hwnd);
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -15415,7 +15483,8 @@ impl Host {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
-            p.meter.frame(p.hwnd);
+            let hwnd = p.hwnd;
+            p.meter.frame(self, hwnd);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]

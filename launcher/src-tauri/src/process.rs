@@ -336,6 +336,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_PERF_OVERLAY",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
+    "LARP_WINDOW_STATS",
+    "LARP_WINDOW_STATS_METRICS",
     "LARP_ULTRAWIDE",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
@@ -618,6 +620,27 @@ fn prepare_command(
     }
     if !launch.game_language.is_empty() && launch.game_language != "auto" {
         child.env("LARP_GAME_LANGUAGE", &launch.game_language);
+    }
+    if kind == Kind::Play {
+        let metrics = [
+            (launch.window_stats_cpu, "cpu"),
+            (launch.window_stats_ram, "ram"),
+            (launch.window_stats_gpu, "gpu"),
+            (launch.window_stats_vram, "vram"),
+            (launch.window_stats_fps, "fps"),
+            (launch.window_stats_frame_time, "frame_time"),
+            (launch.window_stats_draws, "draws"),
+            (launch.window_stats_resolution, "resolution"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, name)| enabled.then_some(name))
+        .collect::<Vec<_>>()
+        .join(",");
+        child.env(
+            "LARP_WINDOW_STATS",
+            if launch.show_window_stats { "1" } else { "0" },
+        )
+        .env("LARP_WINDOW_STATS_METRICS", metrics);
     }
     if !launch.allow_tearing {
         child.env("LARP_NO_TEARING", "1");
@@ -2083,6 +2106,11 @@ mod tests {
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
         launch.pipeline_workers = Some(12);
+        launch.show_window_stats = false;
+        launch.window_stats_cpu = false;
+        launch.window_stats_gpu = false;
+        launch.window_stats_fps = false;
+        launch.window_stats_draws = false;
         fs::create_dir_all(root.join("shader-replace")).unwrap();
         let child = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let set: Vec<String> = child
@@ -2098,11 +2126,28 @@ mod tests {
             "LARP_KEPT_MIPS_MB",
             "LARP_DSTORAGE_CACHE_GB",
             "LARP_PIPELINE_WORKERS",
+            "LARP_WINDOW_STATS",
+            "LARP_WINDOW_STATS_METRICS",
         ] {
-            assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
+            assert!(
+                set.iter().any(|k| k == key),
+                "{key} not set by the test launch"
+            );
         }
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_WINDOW_STATS")],
+            Some(std::ffi::OsStr::new("0"))
+        );
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_WINDOW_STATS_METRICS")],
+            Some(std::ffi::OsStr::new("ram,vram,frame_time,resolution"))
+        );
         for key in &set {
-            assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
+            assert!(
+                is_managed_larp_env(key),
+                "{key} is set by prepare_command but not managed"
+            );
         }
     }
 

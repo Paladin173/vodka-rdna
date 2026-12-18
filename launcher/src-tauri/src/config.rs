@@ -113,6 +113,15 @@ pub struct LaunchOptions {
     pub auto_minimize: bool,
     pub game_language: String,
     pub overlay_language: String,
+    pub show_window_stats: bool,
+    pub window_stats_cpu: bool,
+    pub window_stats_ram: bool,
+    pub window_stats_gpu: bool,
+    pub window_stats_vram: bool,
+    pub window_stats_fps: bool,
+    pub window_stats_frame_time: bool,
+    pub window_stats_draws: bool,
+    pub window_stats_resolution: bool,
     pub ultrawide: bool,
     pub allow_tearing: bool,
     pub vsync: bool,
@@ -160,6 +169,15 @@ impl Default for LaunchOptions {
             auto_minimize: true,
             game_language: "auto".into(),
             overlay_language: "auto".into(),
+            show_window_stats: false,
+            window_stats_cpu: false,
+            window_stats_ram: false,
+            window_stats_gpu: false,
+            window_stats_vram: false,
+            window_stats_fps: false,
+            window_stats_frame_time: false,
+            window_stats_draws: false,
+            window_stats_resolution: false,
             ultrawide: false,
             allow_tearing: true,
             vsync: false,
@@ -504,6 +522,8 @@ impl Config {
             "LARP_XESS_PATH",
             "LARP_STREAMLINE_DIR",
             "LARP_MNK_BINDINGS",
+            "LARP_WINDOW_STATS",
+            "LARP_WINDOW_STATS_METRICS",
         ];
         let mut seen_upper = std::collections::HashSet::with_capacity(options.custom_env.len());
         for (key, value) in &options.custom_env {
@@ -702,6 +722,40 @@ mod tests {
     }
 
     #[test]
+    fn window_stats_options_default_validate_and_round_trip() {
+        let mut config: Config =
+            serde_json::from_str(r#"{"launch": {"console": "series-x"}}"#).unwrap();
+        assert!(!config.launch.show_window_stats);
+        assert!(!config.launch.window_stats_gpu, "GPU sampling is opt-in");
+        assert!(
+            !config.launch.window_stats_cpu
+                && !config.launch.window_stats_ram
+                && !config.launch.window_stats_vram
+                && !config.launch.window_stats_fps
+                && !config.launch.window_stats_frame_time
+                && !config.launch.window_stats_draws
+                && !config.launch.window_stats_resolution
+        );
+
+        config.launch.show_window_stats = true;
+        config.launch.window_stats_gpu = true;
+        config.launch.window_stats_cpu = true;
+        config.launch.window_stats_ram = true;
+        config.launch.window_stats_fps = true;
+        config.launch.window_stats_resolution = true;
+        config.validate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        config.save(dir.path()).unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert!(loaded.launch.show_window_stats);
+        assert!(loaded.launch.window_stats_gpu);
+        assert!(loaded.launch.window_stats_cpu);
+        assert!(loaded.launch.window_stats_ram);
+        assert!(loaded.launch.window_stats_fps);
+        assert!(loaded.launch.window_stats_resolution);
+    }
+
+    #[test]
     fn migrates_legacy_rt_off_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -712,6 +766,7 @@ mod tests {
         let loaded = Config::load(dir.path()).unwrap();
         assert_eq!(loaded.launch.rt, "hardware");
     }
+
 
     #[test]
     fn migrates_legacy_larp_exe_to_vodka_exe() {
@@ -784,6 +839,13 @@ mod tests {
             .insert("LARP_GAME_DIR".into(), "D:\\other".into());
         assert!(config.validate().is_err());
         config.launch.custom_env.remove("LARP_GAME_DIR");
+
+        config
+            .launch
+            .custom_env
+            .insert("LARP_WINDOW_STATS_METRICS".into(), "fps".into());
+        assert!(config.validate().is_err());
+        config.launch.custom_env.remove("LARP_WINDOW_STATS_METRICS");
 
         config
             .launch

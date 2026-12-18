@@ -114,6 +114,8 @@ For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` fro
 
 Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
 
+In **Settings → Game & Paths**, title-bar statistics are off by default. Enable the statistics switch, then choose individual CPU, RAM, GPU, VRAM, and rendering metrics; GPU usage is on its own switch because it queries Windows performance counters once a second. Changes apply on the next launch. CPU and RAM readings describe the game process. GPU usage is the busiest process-owned 3D or compute engine, and window resolution is the client area, not necessarily the rendered image size. Unavailable readings appear as `--`. Running `vodka.exe` directly, set `LARP_WINDOW_STATS=1` to enable statistics and `LARP_WINDOW_STATS_METRICS` to a comma-separated selection of `cpu,ram,gpu,vram,fps,frame_time,draws,resolution`.
+
 **Settings → Advanced → Custom Environment Variables** includes diagnostic presets with their exact environment values and an explanation beside each button (below it on smaller windows). Click again to remove a preset; the two DRED modes are alternatives. These options are for troubleshooting and can reduce performance or change rendering.
 
 ### Command line
@@ -369,7 +371,7 @@ Scheduling, pipeline retention and long-frame diagnostics incorporate work from 
 
 ## Build from source
 
-Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. The packaging script looks for DXC in `DXC`, the Windows Kits, the Vulkan SDK under `C:\VulkanSDK`, and PATH, in that order. Set `DXC` explicitly if you need a specific compiler version.
+Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK (including its resource compiler for the executable icon), and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. The packaging script looks for DXC in `DXC`, the Windows Kits, the Vulkan SDK under `C:\VulkanSDK`, and PATH, in that order. Set `DXC` explicitly if you need a specific compiler version.
 
 ```powershell
 .\scripts\build-release.ps1
