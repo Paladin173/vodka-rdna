@@ -10,7 +10,11 @@ use windows_sys::Win32::{
         },
         ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-        Threading::{GetCurrentProcess, GetCurrentProcessId, GetProcessTimes},
+        Threading::{
+            ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetCurrentProcess, GetCurrentProcessId,
+            GetProcessTimes,
+        },
+
     },
 };
 
@@ -310,13 +314,25 @@ impl Sampler {
         let previous = self.previous_cpu.replace((cpu_time, now));
         previous.and_then(|(before, at)| {
             let elapsed = now.duration_since(at).as_secs_f64();
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let cores = logical_processors();
             (elapsed > 0.0).then(|| {
                 (((cpu_time.saturating_sub(before) as f64 / 10_000_000.0) / elapsed / cores as f64)
                     * 100.0)
                     .clamp(0.0, 100.0)
             })
         })
+    }
+}
+
+/// Every logical processor on the system, across processor groups, so the
+/// reading matches Task Manager even when the process's affinity is narrower.
+fn logical_processors() -> usize {
+    // SAFETY: takes only a group number; ALL_PROCESSOR_GROUPS asks for the total.
+    let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    if count > 0 {
+        count as usize
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
     }
 }
 

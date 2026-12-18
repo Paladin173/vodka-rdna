@@ -127,7 +127,7 @@ const WINDOW_STATS_GROUPS: {
     title: 'Render',
     metrics: [
       { key: 'windowStatsFps', label: 'FPS' },
-      { key: 'windowStatsFrameTime', label: 'Frame Time / Lag' },
+      { key: 'windowStatsFrameTime', label: 'Frame Time' },
       { key: 'windowStatsDraws', label: 'Draw Calls / Frame' },
       { key: 'windowStatsResolution', label: 'Window Resolution' },
     ],
@@ -140,7 +140,7 @@ const WINDOW_STATS_METRIC_LABELS: Partial<Record<keyof LaunchOptions, string>> =
   windowStatsGpu: 'GPU Usage',
   windowStatsVram: 'VRAM Usage',
   windowStatsFps: 'FPS',
-  windowStatsFrameTime: 'Frame Time / Lag',
+  windowStatsFrameTime: 'Frame Time',
   windowStatsDraws: 'Draw Calls / Frame',
   windowStatsResolution: 'Window Resolution',
 }
