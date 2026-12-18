@@ -202,6 +202,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'autoPass',
+    label: 'Confirm Startup Player & Account (Experimental)',
+    description: 'Automatically sends controller confirmations on likely startup player/account screens. Turn off if it interferes; changes apply on the next game start. LARP_AUTO_PASS in Custom Environment Variables overrides this setting.',
+    control: 'toggle',
+  },
+  {
     key: 'weatherFix',
     label: 'Dynamic Weather Fix (Experimental)',
     description: 'Fixes stuck weather locks, seasonal schedule progression, and day-0 forecast wraparound (ported from sov87/larp-weather-fix). Off by default.',
@@ -492,7 +498,7 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'overlayLanguage', 'autoMinimize', 'skipIntro', 'weatherFix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'overlayLanguage', 'autoMinimize', 'skipIntro', 'autoPass', 'weatherFix']
 export const shaderCompileFields: string[] = ['pipelineWorkers', 'lazyPipelines']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
