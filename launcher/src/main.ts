@@ -167,6 +167,9 @@ let updateInstalling = false
 let updateProgress: UpdateProgress | undefined
 let updateDismissed = false
 let dangerousNvidiaSettingsEnabled = false
+/** Session-only: launch with saved NVIDIA-only settings on a non-NVIDIA game GPU, after the warning. */
+let launchAnywayWithNvidiaSettings = false
+let blockedLaunchKind: ProcessKind = 'play'
 let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
@@ -436,8 +439,9 @@ function hasEnabledNvidiaOnlySettings(): boolean {
   ) {
     return true
   }
+  // Reflex is harmless on other GPUs and the in-game menu can write it, so it never blocks Play.
   return Object.entries({ ...values, ...pendingSettingWrites }).some(
-    ([key, value]) => typeof value === 'string' && isNvidiaOnlySettingActivation(key, value),
+    ([key, value]) => key !== 'reflex' && typeof value === 'string' && isNvidiaOnlySettingActivation(key, value),
   )
 }
 
@@ -670,7 +674,7 @@ function renderPresetSelectorCard(compact = false): string {
     gameGpuLabel() ? compactGpuName(gameGpuLabel()) : null,
     vramGb != null ? `${vramGb} GB VRAM` : null,
     ramGb != null ? `${ramGb} GB RAM` : null,
-    gameGpuKnown && hardware?.amdDriver ? `Adrenalin ${hardware.amdDriver}` : null,
+    gameGpuKnown && hardware?.gameVendorId === 0x1002 && hardware?.amdDriver ? `Adrenalin ${hardware.amdDriver}` : null,
   ].filter(Boolean)
 
   const cardsHtml = presets
@@ -4135,8 +4139,12 @@ async function detectHardware(background: boolean): Promise<boolean> {
   const request = ++hardwareRequest
   const larpExe = config.paths.larpExe
   const cpuOptimized = config.launch.cpuOptimized
-  gpuDetectionComplete = false
-  updateChrome()
+  // A background refresh (window focus) keeps the last result usable; Play, shader prep and the
+  // NVIDIA profile re-detect with a blocking refresh, and the backend checks again at launch.
+  if (!background || !hardware) {
+    gpuDetectionComplete = false
+    updateChrome()
+  }
   try {
     const result = await invoke<Hardware>('hardware_info', { larpExe, cpuOptimized })
     if (request !== hardwareRequest) return false
@@ -4149,6 +4157,7 @@ async function detectHardware(background: boolean): Promise<boolean> {
       hardware?.nvidiaAdapterPresent !== result.nvidiaAdapterPresent
     ) {
       dangerousNvidiaSettingsEnabled = false
+      launchAnywayWithNvidiaSettings = false
     }
     hardware = result
     gpuDetectionComplete = true
@@ -4177,6 +4186,7 @@ async function detectHardware(background: boolean): Promise<boolean> {
     if (request !== hardwareRequest) return false
     hardware = undefined
     dangerousNvidiaSettingsEnabled = false
+    launchAnywayWithNvidiaSettings = false
     gpuDetectionComplete = true
     gpuViewRenderedDuringDetection = false
     if (!settingsLoadFailure) {
@@ -4404,13 +4414,18 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
       if (
         (kind === 'play' || kind === 'shaders') &&
         hasEnabledNvidiaOnlySettings() &&
-        !canUseNvidiaOnlySettings()
+        !canUseNvidiaOnlySettings() &&
+        !launchAnywayWithNvidiaSettings
       ) {
+        blockedLaunchKind = kind
         setNotice(
           t('NVIDIA-only settings are enabled, but the game GPU is not confirmed as NVIDIA.') + ' ' +
           t('Clear those settings or enable the NVIDIA-only opt-in before launching.'),
           true,
-          [{ label: t('Clear NVIDIA settings'), action: 'clear-nvidia-settings', primary: true }],
+          [
+            { label: t('Clear NVIDIA settings'), action: 'clear-nvidia-settings', primary: true },
+            { label: t('Launch anyway'), action: 'launch-anyway-nvidia' },
+          ],
         )
         return
       }
@@ -5123,6 +5138,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'clear-nvidia-settings':
       await clearNvidiaOnlySettings()
+      break
+    case 'launch-anyway-nvidia':
+      launchAnywayWithNvidiaSettings = true
+      setNotice()
+      await launchProcess(blockedLaunchKind)
       break
     case 'reload-bindings':
       capturingBind = null
@@ -5911,7 +5931,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
-    if (!starting && Date.now() - hardwareDetectedAt >= FOCUS_REFRESH_MIN_MS) void refreshHardware()
+    if (!starting && Date.now() - hardwareDetectedAt >= FOCUS_REFRESH_MIN_MS) void refreshHardware(true)
   })
 
   window.setInterval(() => {

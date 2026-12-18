@@ -48,6 +48,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Canceling…": "正在取消…",
   "Assumed from the high-performance GPU. Set a Windows graphics preference for vodka.exe to confirm.": "根据高性能 GPU 推断。请为 vodka.exe 设置 Windows 图形首选项以确认。",
   "Clear NVIDIA settings": "清除 NVIDIA 设置",
+  "Launch anyway": "仍要启动",
   "Cleared the saved NVIDIA-only settings.": "已清除保存的 NVIDIA 专属设置。",
   "Cannot safely launch until the active GPU and game settings are detected.": "检测到当前 GPU 和游戏设置后才能安全启动。",
   "Change": "更改",
