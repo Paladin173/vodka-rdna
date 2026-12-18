@@ -207,6 +207,10 @@ fn parse_gpu_preference(value: &str) -> Option<u32> {
 pub fn gpu_preference(game_exe: &Path) -> Option<u32> {
     const GPU_PREFS_KEY: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
     let value_name = game_exe.to_string_lossy();
+    // No game executable is configured yet: there is no per-exe preference to read.
+    if value_name.is_empty() {
+        return None;
+    }
     query_reg_output(&["query", GPU_PREFS_KEY, "/v", value_name.as_ref()])
         .and_then(|out| extract_reg_value(&out, value_name.as_ref()))
         .and_then(|value| parse_gpu_preference(&value))
@@ -265,7 +269,6 @@ fn resolve_game_vendor_or_assume(
 /// Whether the AMD driver gate applies. It follows the GPU the game is expected to use: AMD
 /// (explicit, common or assumed high-performance vendor), or an unresolved vendor with an AMD
 /// adapter present. An RTX + Radeon-iGPU laptop is not held back by the iGPU's driver.
-#[cfg(any(windows, test))]
 fn should_block_amd_driver(
     game_vendor_id: Option<u32>,
     primary_vendor_id: Option<u32>,

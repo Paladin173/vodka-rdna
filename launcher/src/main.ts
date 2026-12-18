@@ -442,12 +442,24 @@ function hasEnabledNvidiaOnlySettings(): boolean {
 }
 
 /** Turns off every saved NVIDIA-only setting so Play is no longer blocked on a non-NVIDIA game GPU. */
-function clearNvidiaOnlySettings(): void {
+async function clearNvidiaOnlySettings(): Promise<void> {
+  const previous = {
+    useMfgUnlocker: config.launch.useMfgUnlocker,
+    mfgUnlocker: config.launch.mfgUnlocker,
+    dlssPreset: config.launch.dlssPreset,
+    dlssInt8: config.launch.dlssInt8,
+  }
   config.launch.useMfgUnlocker = false
   config.launch.mfgUnlocker = ''
   config.launch.dlssPreset = 'default'
   config.launch.dlssInt8 = 'off'
-  void saveConfig('NVIDIA-only settings cleared').catch(() => undefined)
+  try {
+    await saveConfig('NVIDIA-only settings cleared')
+  } catch {
+    // saveConfig already reported the error; keep the saved values and the Play block.
+    Object.assign(config.launch, previous)
+    return
+  }
   for (const [key, value] of Object.entries({ ...values, ...pendingSettingWrites })) {
     if (typeof value !== 'string' || !isNvidiaOnlySettingActivation(key, value)) continue
     saveTitleSetting(key, key === 'reflex' || key === 'ray_reconstruction' ? 'off' : 'default')
@@ -482,7 +494,8 @@ function effectiveFrameGenerator(): string {
   if (gen !== 'default') return gen
   if (isNvidiaGpu()) return 'dlss'
   // Mirror the launch rule: with the game GPU unknown, Auto stays DLSS when Streamline is installed.
-  if (!hasKnownGameGpu() && dlssFgStackState().streamlineReady) return 'dlss'
+  // Rust keeps the file-based Auto choice only when no vendor was resolved at all.
+  if (hardware?.gameVendorId == null && !hasKnownGameGpu() && dlssFgStackState().streamlineReady) return 'dlss'
   return 'xess'
 }
 
@@ -1789,7 +1802,7 @@ function renderFactsBarInner(): string {
       : `${totalCount - verifiedCount} runtime${totalCount - verifiedCount === 1 ? '' : 's'} missing`
 
   return `
-    <span class="fact-item" title="${esc(gameGpu ?? '')}">
+    <span class="fact-item" title="${esc((gameGpu ?? '') + (hardware?.gameGpuAssumed ? ' · ' + t('Assumed from the high-performance GPU. Set a Windows graphics preference for vodka.exe to confirm.') : ''))}">
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
     </span>
@@ -5119,7 +5132,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await refreshSettings(true)
       break
     case 'clear-nvidia-settings':
-      clearNvidiaOnlySettings()
+      await clearNvidiaOnlySettings()
       break
     case 'reload-bindings':
       capturingBind = null

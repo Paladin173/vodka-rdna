@@ -158,7 +158,7 @@ test('an assumed NVIDIA game GPU is not held back by an old AMD iGPU driver', ()
   assert.equal(isBlocked(), false)
 })
 
-test('clearing NVIDIA-only settings resets saved launch and title values', () => {
+test('clearing NVIDIA-only settings resets saved launch and title values', async () => {
   const saved = []
   const globals = {
     config: { launch: { useMfgUnlocker: true, mfgUnlocker: 'x.dll', dlssPreset: 'k', dlssInt8: 'on' } },
@@ -177,9 +177,47 @@ test('clearing NVIDIA-only settings resets saved launch and title values', () =>
     updateChrome: () => {},
     t: s => s,
   }
-  launcherFunction('clearNvidiaOnlySettings', globals)()
+  await launcherFunction('clearNvidiaOnlySettings', globals)()
   assert.deepEqual(globals.config.launch, { useMfgUnlocker: false, mfgUnlocker: '', dlssPreset: 'default', dlssInt8: 'off' })
   assert.deepEqual(saved, [['upscaler', 'default'], ['reflex', 'off'], ['ray_reconstruction', 'off']])
+})
+
+test('a failed save keeps the saved NVIDIA values and the Play block', async () => {
+  const original = { useMfgUnlocker: true, mfgUnlocker: 'x.dll', dlssPreset: 'k', dlssInt8: 'on' }
+  const saved = []
+  let notice = 'unset'
+  const globals = {
+    config: { launch: { ...original } },
+    values: { reflex: 'on' },
+    pendingSettingWrites: {},
+    isNvidiaOnlySettingActivation: () => true,
+    saveConfig: async () => { throw new Error('disk full') },
+    saveTitleSetting: (key, value) => saved.push([key, value]),
+    setNotice: text => { notice = text },
+    t: s => s,
+  }
+  await launcherFunction('clearNvidiaOnlySettings', globals)()
+  assert.deepEqual(globals.config.launch, original)
+  assert.deepEqual(saved, [])
+  assert.equal(notice, 'unset')
+})
+
+test('Auto frame generator follows Rust: DLSS only when no vendor was resolved', () => {
+  const globals = {
+    hardware: { gameVendorId: null },
+    settingValue: () => 'default',
+    isNvidiaGpu: () => false,
+    hasKnownGameGpu: () => false,
+    dlssFgStackState: () => ({ streamlineReady: true }),
+  }
+  const generator = launcherFunction('effectiveFrameGenerator', globals)
+  assert.equal(generator(), 'dlss')
+  // A resolved but unrecognised vendor is not "unknown" to the launch, which then uses XeSS.
+  globals.hardware.gameVendorId = 0x1414
+  assert.equal(generator(), 'xess')
+  globals.hardware.gameVendorId = null
+  globals.dlssFgStackState = () => ({ streamlineReady: false })
+  assert.equal(generator(), 'xess')
 })
 
 test('mixed-vendor NVIDIA hardware offers opt-in only after explicit acknowledgement', () => {
