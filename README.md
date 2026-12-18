@@ -93,6 +93,8 @@ For GPU hangs around indirect lighting work, set `$env:LARP_GUARD_RT_DISPATCH = 
 
 For hangs inside indirect mesh draws (seen on RX 7900 XT), set `$env:LARP_GUARD_MESH_INDIRECT = '1'` before launch. Indirect mesh draws then go through the same clamp: a record over 65,535 groups runs empty and y and z are cut to 1. Check the log for `indirect mesh guard recorded`. Off by default.
 
+Indirect argument and count-buffer ranges are checked against their source buffers before host execution. To disable this check for compatibility, set `$env:LARP_REJECT_INDIRECT_RANGES = '0'` before launch; pointer arithmetic overflow is still rejected.
+
 ## Requirements
 
 - **An AMD Radeon card** with Direct3D 12, Shader Model 6.6 and hardware ray tracing. Tested on an RX 7900 XTX only. On NVIDIA, use [VODKA](https://github.com/skuza-oss/vodka) itself.
@@ -179,6 +181,55 @@ The manual path uses a separate DXGI queue for back-buffer copies and presentati
 The adaptive queue requires the native swap chain with AMD's proxy, XeSS FG and Streamline inactive. It takes precedence over `LARP_FG_PACE_MADE` for manual FSR 2×. Disabling the AMD proxy can also change the selected FSR runtime version. Keep the same proxy and version settings for both tests. To restore the original scheduler, set `LARP_FG_PACING=default` or remove that variable and restart.
 
 The queue is selected when the swap chain is created. It also owns back-buffer copies in menus and while FG is switched off in-game. Restart with the default pacing mode to restore the original queue.
+
+### Neural Rendering (DLSS 5) on AMD (experimental)
+
+Runs NVIDIA's DLSS 5 neural rendering network on the output of FSR or XeSS, on **RX 7000 and RX 9000** cards. Off by default. The network's D3D12 port is [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323; this fork adds `vodka_nr.dll` around it (`native/nr`).
+
+**No model is shipped.** The weights are NVIDIA's: you make them from an `nvngx_dlssnr.dll` of your own, version 310.9.16 or 310.8.0.
+
+1. Download `vodka-nr-win64.zip` from the [release page](https://github.com/VGLALALA/vodka-rdna/releases) (1.4.2-pre.4 or later; the launcher's updater does not fetch it) and extract it beside `vodka.exe`, so that there is `nr\vodka_nr.dll`.
+2. In that folder, run:
+
+   ```powershell
+   .\nr\dlssnr_extract_model.exe 'D:\path\to\nvngx_dlssnr.dll' .\nr\dlssnr-amd
+   ```
+3. Set **Upscaler** to FSR or XeSS and turn on **Neural Rendering (DLSS 5)**, in the launcher or the F10 menu. The menu's status line says what it costs, or what is missing.
+
+| Setting (`settings.ini`) | Variable | Values |
+| --- | --- | --- |
+| `neural_rendering` | `LARP_NEURAL_RENDERING` | `off` (default), `on` |
+| `neural_rendering_scale` | `LARP_NEURAL_RENDERING_SCALE` | `100%`, `75%`, `50%`: the network's resolution |
+| `neural_reuse` | `LARP_NEURAL_REUSE` | `off`, `1`, `2`, `3`: frames rebuilt after each one the network runs on |
+
+`LARP_NR_PATH` names another folder than `nr`. Turning it off gives its card memory back. What the network cannot run on stays as the upscaler made it.
+
+**What it costs**, as GPU time a frame outside the game (RX 7900 XTX, 1920×1080, `nr_bench.exe`, 2026-12-18; the method and 1440p/4K are in [native/nr/BENCH.md](native/nr/BENCH.md)):
+
+| Network | Mean | Card memory |
+| --- | ---: | ---: |
+| 100% | 9.4 ms | 826 MB |
+| 75% | 5.6 ms | 649 MB |
+| 50% | 3.3 ms | 489 MB |
+| 100%, 1 reused frame | 5.7 ms | 1461 MB |
+| 100%, 3 reused frames | 3.3 ms | 1461 MB |
+
+Start with **75%**. Frame reuse trades card memory for frames per second too, but its frames are uneven (about 10 ms, then 1 ms) and fast motion looks worse.
+
+**In the game**, at 1920×1080 native with FSR on an RX 7900 XTX, one run each over remote desktop, so a first impression and no more (2026-12-18):
+
+| Network | Average FPS |
+| --- | ---: |
+| Off | 52 |
+| 100% | 35 |
+| 100%, 1 reused frame | 41 |
+| 100%, 3 reused frames | 46 |
+
+**Colours:** an earlier note here said frame reuse made the picture bluer. That came from comparing separate runs whose camera pointed elsewhere. On one fixed picture, reuse changes the average colour by about 1% at most, and switching it during one run in the game showed no shift either (2026-12-18).
+
+**With XeSS:** one 90-second run at 1920×1080 native, 100%, averaged 37 FPS with no errors.
+
+**Not tested yet:** frame generation with the network, upscaling from a lower resolution with it, frame reuse after XeSS, other scenes, and any card but the RX 7900 XTX.
 
 ### PC Setup
 
@@ -292,6 +343,8 @@ Direct command-line launches also enable the heuristic unless `LARP_AUTO_PASS` i
 
 Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
 
+Launcher updates keep compatible shader and pipeline entries and merge newly shipped pipeline lists. To restore clear-on-update behavior, set `LARP_CLEAR_SHADER_CACHE_ON_UPDATE=1` in the launcher's environment before updating; only the cache's `shaders/` and `pipelines/` directories are cleared.
+
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
 Optional environment variables for troubleshooting are listed below. Restart the game after changing one.
@@ -334,6 +387,7 @@ vodka-rdna is licensed under **GPL-3.0-or-later**, as VODKA is. Third-party sour
 
 - **VODKA**, by skuza and contributors, is what this fork is: everything here but the AMD changes above is theirs. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
 - **larpcity/larp**'s AMD builds and **iceboerg00/larp-amd** provided the AMD workarounds ported here. [larpcity/larp](https://github.com/larpcity/larp).
+- **DLSSNR-AMD**, by mochizuki0323 (MIT), is the neural rendering network on AMD cards that `vodka_nr.dll` is built from; its RDNA 3 kernels build on **mauri870**'s DLSSNR-RDNA3 and **TheAutomatic**'s work, and its HDR handling is **RenoDX**'s (MIT). [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD).
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline.
