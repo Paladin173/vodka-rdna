@@ -2742,34 +2742,8 @@ function drawSettingsTabContent(): void {
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">${esc(t('Window Title & Stats'))}</h3>
+        <h3 class="adv-section-title">${esc(t('Title Bar Stats'))}</h3>
         <div class="flat-rows">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-label-row">
-                <label class="setting-label" for="option-windowTitle">${esc(t('Game Window Title'))}</label>
-              </div>
-              <p class="setting-desc">${esc(t('Text shown in the game window title bar. Leave blank to use the game’s own title. Changes apply on next launch.'))}</p>
-            </div>
-            <div class="setting-control-cell wide">
-              <input id="option-windowTitle" class="input" type="text" maxlength="80"
-                data-option="windowTitle" value="${esc(config.launch.windowTitle)}" spellcheck="false" autocomplete="off">
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-label-row">
-                <label class="setting-label" for="option-windowIcon">${esc(t('Use VODKA Window Icon'))}</label>
-              </div>
-              <p class="setting-desc">${esc(t('Replaces the game window’s icon with the VODKA icon. Turn off to keep the game’s own icon. Changes apply on next launch.'))}</p>
-            </div>
-            <div class="setting-control-cell">
-              <label class="switch">
-                <input id="option-windowIcon" type="checkbox" data-option="windowIcon"${config.launch.windowIcon ? ' checked' : ''}>
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
@@ -4279,13 +4253,9 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   const label =
     key === 'resolution'
       ? 'Resolution'
-      : key === 'windowTitle'
-        ? 'Game Window Title'
-        : key === 'windowIcon'
-          ? 'Use VODKA Window Icon'
-          : key === 'showWindowStats'
-            ? 'Show Performance Stats in Title Bar'
-            : WINDOW_STATS_METRIC_LABELS[key] ?? field?.label ?? key
+      : key === 'showWindowStats'
+        ? 'Show Performance Stats in Title Bar'
+        : WINDOW_STATS_METRIC_LABELS[key] ?? field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()

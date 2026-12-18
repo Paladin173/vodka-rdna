@@ -32,13 +32,6 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
     }
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rerun-if-changed=vodka.rc");
-        println!("cargo:rerun-if-changed=../../launcher/src-tauri/icons/icon.ico");
-        embed_resource::compile("vodka.rc", embed_resource::NONE)
-            .manifest_required()
-            .expect("compile VODKA executable icon");
-    }
     replacements();
     build_id();
 }

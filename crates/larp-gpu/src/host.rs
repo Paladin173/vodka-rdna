@@ -14671,12 +14671,9 @@ struct Meter {
     intervals: Vec<u32>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
-    caption_override: Option<Vec<u16>>,
     show_window_stats: bool,
     window_stats_metrics: crate::window_stats::MetricSelection,
     window_stats: Option<crate::window_stats::Worker>,
-    /// Whether the window gets VODKA's icon (`LARP_WINDOW_ICON=0` keeps the game's own).
-    window_icon: bool,
     /// The adapter's performance-counter LUID and dedicated memory, read once.
     adapter_info: Option<(Option<String>, u64)>,
     plots: Plots,
@@ -14685,7 +14682,7 @@ struct Meter {
 impl Meter {
     fn new() -> Self {
         let now = std::time::Instant::now();
-        let show_window_stats = std::env::var("LARP_WINDOW_STATS").map_or(true, |value| {
+        let show_window_stats = std::env::var("LARP_WINDOW_STATS").map_or(false, |value| {
             !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
         });
         let window_stats_metrics = crate::window_stats::MetricSelection::from_env();
@@ -14703,16 +14700,9 @@ impl Meter {
             presented: None,
             intervals: Vec::new(),
             caption: None,
-            caption_override: std::env::var("LARP_WINDOW_TITLE")
-                .ok()
-                .filter(|title| !title.is_empty())
-                .map(|title| title.encode_utf16().collect()),
             show_window_stats,
             window_stats_metrics,
             window_stats,
-            window_icon: std::env::var("LARP_WINDOW_ICON").map_or(true, |value| {
-                !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
-            }),
             adapter_info: None,
             plots: Plots::new(),
         }
@@ -15101,9 +15091,7 @@ impl Meter {
             }
         }
         if self.caption.is_none() {
-            self.caption = Some(if let Some(caption) = self.caption_override.take() {
-                caption
-            } else {
+            self.caption = Some({
                 let mut buffer = vec![0u16; 512];
                 // SAFETY: a window handle and a buffer of that length.
                 let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
@@ -15166,24 +15154,19 @@ impl Meter {
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
         // presenting never waits; it takes the newest text when free.
-        static PENDING: Mutex<Option<(usize, Vec<u16>, bool)>> = Mutex::new(None);
+        static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
         static SETTER: std::sync::Once = std::sync::Once::new();
-        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text, self.window_icon));
+        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
         SETTER.call_once(|| {
             let _ = std::thread::Builder::new()
                 .name("larp-caption".into())
                 .spawn(|| {
-                    let mut icon_window = None;
                     loop {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
                         match next {
                             // SAFETY: a window handle and a NUL-terminated text.
-                            Some((hwnd, text, icon)) => unsafe {
+                            Some((hwnd, text)) => unsafe {
                                 let hwnd = HWND(hwnd as *mut _);
-                                if icon && icon_window != Some(hwnd.0 as usize) {
-                                    set_window_icon(hwnd);
-                                    icon_window = Some(hwnd.0 as usize);
-                                }
                                 let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
                             },
                             None => std::thread::sleep(std::time::Duration::from_millis(100)),
@@ -15191,74 +15174,6 @@ impl Meter {
                     }
                 });
         });
-    }
-}
-
-fn set_window_icon(hwnd: HWND) {
-    // Keep both sizes for the lifetime of the process; windows retain the handles.
-    static ICONS: OnceLock<windows::core::Result<(usize, usize)>> = OnceLock::new();
-    unsafe {
-        let icons = ICONS.get_or_init(|| {
-            let module = GetModuleHandleW(None)?;
-            let resource = PCWSTR(1usize as *const u16);
-            let load = |width, height| {
-                LoadImageW(
-                    Some(module.into()),
-                    resource,
-                    IMAGE_ICON,
-                    GetSystemMetrics(width),
-                    GetSystemMetrics(height),
-                    IMAGE_FLAGS(0),
-                )
-            };
-            let small = load(SM_CXSMICON, SM_CYSMICON)?;
-            let big = match load(SM_CXICON, SM_CYICON) {
-                Ok(big) => big,
-                Err(error) => {
-                    let _ = DestroyIcon(HICON(small.0));
-                    return Err(error);
-                }
-            };
-            Ok((small.0 as usize, big.0 as usize))
-        });
-        match icons {
-            Ok((small, big)) => apply_window_icons(hwnd, *small, *big),
-            Err(error) => tracing::warn!(%error, "Could not set the game window icon"),
-        }
-    }
-}
-
-fn apply_window_icons(hwnd: HWND, small: usize, big: usize) {
-    // SAFETY: the window is live and both icons outlive it.
-    unsafe {
-        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small as isize)));
-        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big as isize)));
-    }
-}
-
-#[cfg(test)]
-mod window_icon_tests {
-    use super::*;
-
-    #[test]
-    fn sets_both_window_icon_sizes() {
-        unsafe {
-            let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), w!("icon test"), WINDOW_STYLE(0),
-                0, 0, 1, 1, None, None, None, None,
-            ).unwrap();
-            let icon = LoadIconW(None, IDI_APPLICATION).unwrap();
-            apply_window_icons(hwnd, icon.0 as usize, icon.0 as usize);
-            assert_eq!(
-                SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_SMALL as usize)), None).0,
-                icon.0 as isize
-            );
-            assert_eq!(
-                SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_BIG as usize)), None).0,
-                icon.0 as isize
-            );
-            DestroyWindow(hwnd).unwrap();
-        }
     }
 }
 

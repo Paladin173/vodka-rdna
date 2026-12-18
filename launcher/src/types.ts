@@ -52,8 +52,6 @@ export interface LaunchOptions {
   autoMinimize: boolean
   gameLanguage: string
   overlayLanguage: string
-  windowTitle: string
-  windowIcon: boolean
   showWindowStats: boolean
   windowStatsCpu: boolean
   windowStatsRam: boolean

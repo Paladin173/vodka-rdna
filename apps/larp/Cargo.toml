@@ -30,9 +30,6 @@ larp-tracy.workspace = true
 larp-ultrawide.workspace = true
 tracing.workspace = true
 
-[build-dependencies]
-embed-resource = "3"
-
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
