@@ -168,14 +168,14 @@ impl Default for LaunchOptions {
             game_language: "auto".into(),
             overlay_language: "auto".into(),
             show_window_stats: false,
-            window_stats_cpu: false,
-            window_stats_ram: false,
+            window_stats_cpu: true,
+            window_stats_ram: true,
             window_stats_gpu: false,
-            window_stats_vram: false,
-            window_stats_fps: false,
-            window_stats_frame_time: false,
-            window_stats_draws: false,
-            window_stats_resolution: false,
+            window_stats_vram: true,
+            window_stats_fps: true,
+            window_stats_frame_time: true,
+            window_stats_draws: true,
+            window_stats_resolution: true,
             ultrawide: false,
             allow_tearing: true,
             vsync: false,
@@ -726,13 +726,13 @@ mod tests {
         assert!(!config.launch.show_window_stats);
         assert!(!config.launch.window_stats_gpu, "GPU sampling is opt-in");
         assert!(
-            !config.launch.window_stats_cpu
-                && !config.launch.window_stats_ram
-                && !config.launch.window_stats_vram
-                && !config.launch.window_stats_fps
-                && !config.launch.window_stats_frame_time
-                && !config.launch.window_stats_draws
-                && !config.launch.window_stats_resolution
+            config.launch.window_stats_cpu
+                && config.launch.window_stats_ram
+                && config.launch.window_stats_vram
+                && config.launch.window_stats_fps
+                && config.launch.window_stats_frame_time
+                && config.launch.window_stats_draws
+                && config.launch.window_stats_resolution
         );
 
         config.launch.show_window_stats = true;

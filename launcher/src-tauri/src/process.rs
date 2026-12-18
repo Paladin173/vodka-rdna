@@ -1832,6 +1832,10 @@ mod tests {
         launch.window_stats_gpu = false;
         launch.window_stats_fps = false;
         launch.window_stats_draws = false;
+        launch.window_stats_ram = true;
+        launch.window_stats_vram = true;
+        launch.window_stats_frame_time = true;
+        launch.window_stats_resolution = true;
         fs::create_dir_all(root.join("shader-replace")).unwrap();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
