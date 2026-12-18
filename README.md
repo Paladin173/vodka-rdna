@@ -276,6 +276,10 @@ To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before l
 .\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
 ```
 
+## Experimental automatic startup confirmation
+
+Set `LARP_AUTO_PASS=1` in the launcher's Custom Environment Variables to try virtual controller confirmations during startup, including when the game is not focused. It waits for two seconds averaging 5–20 draws per frame and retries at most ten times while that range persists. Manual game input, a changed draw count after a press, a high-draw scene, or five minutes stops it. This is a heuristic, not a reliable account-screen detector: it can press on another low-draw startup screen or miss the picker. Leave it unset to disable it.
+
 ## Diagnosing long frames
 
 Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.

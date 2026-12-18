@@ -43,6 +43,7 @@ pub(crate) use mnk::aim_settings;
 pub(crate) fn f10_open() -> bool {
     mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
+mod autopass;
 mod script;
 mod sdl;
 mod stats;
@@ -841,7 +842,14 @@ impl Hub {
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
         }
-        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
+        // Look at the host input before the pipeline/menu can consume it.
+        let manual = autopass::configured()
+            && autopass::game_focused()
+            && (host_pad.pressed() || !keys.is_empty() || autopass::mouse_pressed());
+        let (mut pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
+        if autopass::confirm(manual, f10_open(), larp_gpu::pipeline::holding_input()) {
+            pad.buttons |= A;
+        }
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);
