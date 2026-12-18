@@ -38,6 +38,8 @@ pub struct Check {
     pub detail: String,
     /// Label of the button that fixes it, when it can be fixed from here.
     pub fix: Option<&'static str>,
+    /// Named link opened by the fix button, when the fix is a driver download.
+    pub fix_link: Option<&'static str>,
     /// The fix asks for administrator rights (one UAC prompt).
     pub admin: bool,
     /// The fix takes effect after a restart of Windows.
@@ -46,7 +48,7 @@ pub struct Check {
 
 impl Check {
     fn new(id: &'static str, title: &'static str, status: Status, detail: impl Into<String>) -> Self {
-        Self { id, title, status, detail: detail.into(), fix: None, admin: false, reboot: false }
+        Self { id, title, status, detail: detail.into(), fix: None, fix_link: None, admin: false, reboot: false }
     }
     fn fix(mut self, label: &'static str, admin: bool, reboot: bool) -> Self {
         if self.status != Status::Ok {
@@ -54,6 +56,10 @@ impl Check {
             self.admin = admin;
             self.reboot = reboot;
         }
+        self
+    }
+    fn fix_link(mut self, link: &'static str) -> Self {
+        self.fix_link = Some(link);
         self
     }
 }
@@ -147,20 +153,28 @@ struct Facts {
 }
 
 #[cfg(windows)]
-fn facts() -> Facts {
+fn facts(game_exe: &Path) -> Facts {
     use windows::Win32::{
-        Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE},
+        Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+            IDXGIFactory6,
+        },
         System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     };
     use windows::core::Interface;
     let mut facts = Facts::default();
+    let preference = match crate::hardware::gpu_preference(game_exe) {
+        Some(1) => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+        _ => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    };
     // SAFETY: plain DXGI queries; the descriptors are filled by DXGI.
     unsafe {
         if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
             let mut adapters: Vec<IDXGIAdapter1> = Vec::new();
             if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
                 let mut i = 0;
-                while let Ok(a) = f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
+                while let Ok(a) = f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, preference) {
                     adapters.push(a);
                     i += 1;
                 }
@@ -202,7 +216,7 @@ fn facts() -> Facts {
 }
 
 #[cfg(not(windows))]
-fn facts() -> Facts {
+fn facts(_game_exe: &Path) -> Facts {
     Facts::default()
 }
 
@@ -425,14 +439,16 @@ fn check_driver(facts: &Facts) -> Option<Check> {
                 Status::Bad,
                 format!("Adrenalin {ver} is older than required {min}. Update to the latest AMD Adrenalin driver to launch the game."),
             )
-            .fix("Get latest AMD driver", false, false),
+            .fix("Get latest AMD driver", false, false)
+            .fix_link("amd-driver"),
             None => Check::new(
                 "driver",
                 title,
                 Status::Bad,
                 format!("Could not verify AMD Adrenalin driver version (required: {min}+). Install the latest AMD Adrenalin driver to launch the game."),
             )
-            .fix("Get latest AMD driver", false, false),
+            .fix("Get latest AMD driver", false, false)
+            .fix_link("amd-driver"),
         });
     }
     let (major, minor) = facts.nvidia_driver?;
@@ -448,6 +464,7 @@ fn check_driver(facts: &Facts) -> Option<Check> {
             format!("{detail} Older than {}.{:02}: update for DLSS 4 / Frame Generation and fewer driver resets.", MIN_NVIDIA_DRIVER.0, MIN_NVIDIA_DRIVER.1),
         )
         .fix("Get the latest driver", false, false)
+        .fix_link("nvidia-driver")
     })
 }
 
@@ -484,17 +501,13 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     })
 }
 
-fn gpu_pref_value(exe: &Path) -> Option<String> {
-    reg_value(GPU_PREFS_KEY, &exe.to_string_lossy())
-}
-
 fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
     if facts.adapters < 2 || !exe.is_file() {
         return None;
     }
     let zen5 = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::cpu::ZEN5));
     let title = if zen5 { "GPU used by vodka-znver5.exe" } else { "GPU used by vodka.exe" };
-    Some(if gpu_pref_value(exe).is_some_and(|v| v.contains("GpuPreference=2")) {
+    Some(if crate::hardware::gpu_preference(exe) == Some(2) {
         Check::new("gpupref", title, Status::Ok, "Set to High performance.")
     } else {
         Check::new(
@@ -1104,17 +1117,17 @@ fn check_cache_drive(cache_dir: &Path) -> Check {
 
 /// Every check, for the launcher's config and the settings it read.
 pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let facts = facts();
     let procs = processes();
     // (the program Play starts: the Zen 5 build when this CPU runs it)
-    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
+    let exe = crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
+    let facts = facts(&exe);
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_memory_tuning(&facts, &config.launch.custom_env));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
-    checks.extend(check_nvprofile(&facts, exe, root));
-    checks.extend(check_gpu_preference(&facts, exe));
+    checks.extend(check_nvprofile(&facts, &exe, root));
+    checks.extend(check_gpu_preference(&facts, &exe));
     checks.extend(check_hags(&facts));
     checks.push(check_defender(&facts, &config.paths.cache_dir, base));
     checks.push(check_cache_drive(&config.paths.cache_dir));
@@ -1128,7 +1141,7 @@ pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, text
 
 /// Applies the system fix of check `id` (the preset is the frontend's).
 pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<String> {
-    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
+    let exe = crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     match id {
         "pagefile" => {
             let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -1144,7 +1157,7 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
             Ok("Hardware-accelerated GPU scheduling turned on. Restart Windows to apply it.".into())
         }
         "nvprofile" => {
-            if crate::process::run_nvprofile_elevated(exe, root) {
+            if crate::process::run_nvprofile_elevated(&exe, root) {
                 Ok("NVIDIA shader cache profile applied.".into())
             } else {
                 bail!("The NVIDIA profile was not applied (administrator approval canceled or failed).")
@@ -1174,7 +1187,7 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
             .into())
         }
         "defender" => {
-            let targets = defender_target_paths(&config.paths.cache_dir, facts().vendor == 0x1002);
+            let targets = defender_target_paths(&config.paths.cache_dir, facts(&exe).vendor == 0x1002);
             if targets.is_empty() {
                 bail!("Choose the shader cache folder in Settings → Game & Paths first.");
             }
@@ -1362,6 +1375,23 @@ mod tests {
         assert_eq!(recommended_preset(10.0), Some(("series-s", "default")));
         assert_eq!(recommended_preset(12.0), Some(("series-x", "default")));
         assert_eq!(recommended_preset(0.0), None);
+    }
+
+    #[test]
+    fn driver_fixes_use_explicit_vendor_links() {
+        let amd = Facts {
+            vendor: 0x1002,
+            amd_driver: Some("26.8.1".into()),
+            ..Facts::default()
+        };
+        assert_eq!(check_driver(&amd).unwrap().fix_link, Some("amd-driver"));
+
+        let nvidia = Facts {
+            vendor: 0x10de,
+            nvidia_driver: Some((572, 15)),
+            ..Facts::default()
+        };
+        assert_eq!(check_driver(&nvidia).unwrap().fix_link, Some("nvidia-driver"));
     }
 
     #[test]

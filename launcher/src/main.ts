@@ -7,6 +7,7 @@ import {
   advancedEngineFields,
   advancedGroup,
   advancedGroups,
+  advancedNvidiaFields,
   advancedOverrideFields,
   autoCenterOptions,
   friendlyDescriptions,
@@ -28,6 +29,7 @@ import {
   settingsTabs,
   sprintModeOptions,
   upscalingTabFields,
+  upscalingNvidiaFields,
   type LaunchFieldMeta,
   type SegmentedOption,
 } from './controls'
@@ -126,12 +128,28 @@ const TITLE_CASE: Values = {
 
 const MAX_LOG_LINES = 8000
 const app = document.querySelector<HTMLDivElement>('#app')!
+const NVIDIA_ONLY_FIELD_KEYS = new Set([
+  'dlssPreset',
+  'ray_reconstruction',
+  'dlssInt8',
+  'useMfgUnlocker',
+  'mfgUnlocker',
+  'reflex',
+])
 
 /* Application State */
 let boot: Bootstrap
 let config: Config
 let tab: Tab = 'Play'
 let hardware: Hardware | undefined
+let gpuDetectionComplete = false
+let gpuViewRenderedDuringDetection = false
+let hardwareRequest = 0
+let hardwareRefresh: Promise<boolean> | undefined
+let hardwareDetectedAt = 0
+const FOCUS_REFRESH_MIN_MS = 5000
+let initialSettingsLoaded = false
+let settingsLoadFailure: string | undefined
 let presets: TierSpec[] = []
 let overrideModalOpen = false
 let presetApplying = false
@@ -149,6 +167,10 @@ let updateInstalling = false
 let updateProgress: UpdateProgress | undefined
 let updateDismissed = false
 let updateNotesOpen = true
+let dangerousNvidiaSettingsEnabled = false
+/** Session-only: launch with saved NVIDIA-only settings on a non-NVIDIA game GPU, after the warning. */
+let launchAnywayWithNvidiaSettings = false
+let blockedLaunchKind: ProcessKind = 'play'
 let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
@@ -262,6 +284,12 @@ function compactGpuName(gpu: string | null | undefined): string {
     .trim()
 }
 
+function gameGpuLabel(): string | null {
+  if (hardware?.gameGpu) return hardware.gameGpu
+  if (gpuDetectionComplete) return t('Game GPU unverified')
+  return hardware?.gpu ?? null
+}
+
 function compactCpuName(cpu: string | null | undefined): string {
   if (!cpu) return hardware ? t('Unknown CPU') : 'Detecting…'
   return cpu
@@ -309,26 +337,178 @@ function renderCpuFact(): string {
 }
 
 /** What "Install All Missing" fetches (runtimes.rs install(): keep the two in step). DLSS, Streamline,
- *  MFG-Unlocker and XeSS are optional single installs on vodka-rdna. */
+ *  MFG-Unlocker and XeSS are optional single installs on vodka-rdna. FSR is listed under AMD but stays
+ *  in the core install because the FSR upscaler and fallback frame generator run on any GPU. */
 const CORE_RUNTIME_IDS = new Set(['shaders', 'agility', 'sdl', 'fsr'])
 function coreRuntimes(): Package[] {
   return packages.filter(p => CORE_RUNTIME_IDS.has(p.id))
 }
 
+type RuntimeCategory = 'required' | 'all' | 'amd' | 'nvidia' | 'intel'
+const RUNTIME_CATEGORY_ORDER: { id: RuntimeCategory; label: string }[] = [
+  { id: 'required', label: 'Required' },
+  { id: 'all', label: 'All GPUs' },
+  { id: 'amd', label: 'AMD' },
+  { id: 'intel', label: 'Intel' },
+  { id: 'nvidia', label: 'NVIDIA' },
+]
+const RUNTIME_CATEGORIES: Record<string, RuntimeCategory> = {
+  shaders: 'required',
+  agility: 'required',
+  sdl: 'required',
+  fsr: 'amd',
+  xess: 'intel',
+  dlss: 'nvidia',
+  'dlss-rr': 'nvidia',
+  'dlss-int8': 'nvidia',
+  streamline: 'nvidia',
+  mfg: 'nvidia',
+}
+function runtimeCategory(id: string): RuntimeCategory {
+  return RUNTIME_CATEGORIES[id] ?? 'all'
+}
+
+const NVIDIA_RUNTIME_IDS = new Set(['dlss', 'dlss-rr', 'dlss-int8', 'streamline', 'mfg'])
+
+/** Sections group by publisher; FidelityFX and XeSS also work on other vendors' GPUs. */
+function isRuntimeOffered(id: string | undefined): boolean {
+  return !id || !NVIDIA_RUNTIME_IDS.has(id) || hardware?.nvidiaAdapterPresent === true || isNvidiaGpu()
+}
+
+/** Packages that only work on an NVIDIA GPU; locked with the other NVIDIA-only settings. */
+function isNvidiaRuntimeLocked(id: string | undefined): boolean {
+  return !!id && NVIDIA_RUNTIME_IDS.has(id) && !canUseNvidiaOnlySettings()
+}
+
+function canInstallRuntime(id: string): boolean {
+  return isRuntimeOffered(id) && !isNvidiaRuntimeLocked(id)
+}
+
+function checkRuntimeAvailability(id: string | undefined): boolean {
+  if (!isRuntimeOffered(id)) {
+    setNotice(t('This runtime needs a GPU that is not installed in this PC.'), true)
+    return false
+  }
+  if (isNvidiaRuntimeLocked(id)) {
+    setNotice(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'), true)
+    return false
+  }
+  return true
+}
+
+/** DLSS FG needs Streamline + MFG-Unlocker, which are only offered with an NVIDIA adapter. */
+function canInstallDlssFg(): boolean {
+  return canInstallRuntime('streamline') && canInstallRuntime('mfg')
+}
+
 function isNvidiaGpu(): boolean {
-  // vodka-rdna: a card that could not be read counts as AMD's.
-  return Boolean(hardware?.gpu && /nvidia|geforce|rtx|gtx/i.test(hardware.gpu))
+  if (hardware?.gameVendorId != null) return hardware.gameVendorId === 0x10de
+  return Boolean(hardware?.gameGpu && /nvidia|geforce|rtx|gtx/i.test(hardware.gameGpu))
+}
+
+function isAmdGpu(): boolean {
+  if (hardware?.gameVendorId != null) return hardware.gameVendorId === 0x1002
+  return Boolean(hardware?.gameGpu && /amd|radeon/i.test(hardware.gameGpu))
+}
+
+function canUseNvidiaOnlySettings(): boolean {
+  return gpuDetectionComplete && (isNvidiaGpu() || (canOfferNvidiaOptIn() && dangerousNvidiaSettingsEnabled))
+}
+
+/** While detection is pending the lock is temporary; say so instead of claiming there is no NVIDIA GPU. */
+function nvidiaLockedMessage(): string {
+  return gpuDetectionComplete
+    ? t('NVIDIA settings are locked because no NVIDIA GPU is active.')
+    : t('Waiting for GPU detection and game settings to load.')
+}
+
+function canOfferNvidiaOptIn(): boolean {
+  return isAmdGpu() || hardware?.nvidiaAdapterPresent === true
+}
+
+function hasKnownGameGpu(): boolean {
+  const vendorId = hardware?.gameVendorId
+  if (vendorId != null) return vendorId === 0x10de || vendorId === 0x1002 || vendorId === 0x8086
+  return isNvidiaGpu() || isAmdGpu() || isIntelGpu()
+}
+
+function hasEnabledNvidiaOnlySettings(): boolean {
+  if (
+    config.launch.useMfgUnlocker ||
+    isNvidiaOnlySettingActivation('dlssPreset', String(config.launch.dlssPreset)) ||
+    isNvidiaOnlySettingActivation('dlssInt8', String(config.launch.dlssInt8))
+  ) {
+    return true
+  }
+  // Reflex is harmless on other GPUs and the in-game menu can write it, so it never blocks Play.
+  return Object.entries({ ...values, ...pendingSettingWrites }).some(
+    ([key, value]) => key !== 'reflex' && typeof value === 'string' && isNvidiaOnlySettingActivation(key, value),
+  )
+}
+
+/** Turns off every saved NVIDIA-only setting so Play is no longer blocked on a non-NVIDIA game GPU. */
+async function clearNvidiaOnlySettings(): Promise<void> {
+  const previous = {
+    useMfgUnlocker: config.launch.useMfgUnlocker,
+    dlssPreset: config.launch.dlssPreset,
+    dlssInt8: config.launch.dlssInt8,
+  }
+  // The custom MFG DLL path is left alone: it never blocks Play.
+  config.launch.useMfgUnlocker = false
+  config.launch.dlssPreset = 'default'
+  config.launch.dlssInt8 = 'off'
+  try {
+    await saveConfig('NVIDIA-only settings cleared')
+  } catch {
+    // saveConfig already reported the error; keep the saved values and the Play block.
+    Object.assign(config.launch, previous)
+    return
+  }
+  for (const [key, value] of Object.entries({ ...values, ...pendingSettingWrites })) {
+    if (typeof value !== 'string' || !isNvidiaOnlySettingActivation(key, value)) continue
+    saveTitleSetting(key, key === 'reflex' || key === 'ray_reconstruction' ? 'off' : 'default')
+  }
+  setNotice(t('Cleared the saved NVIDIA-only settings.'))
+  if (tab === 'Play') updateQuickGraphics()
+  else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+  updateChrome()
+}
+
+function isGpuSafetyReady(): boolean {
+  return gpuDetectionComplete && initialSettingsLoaded
+}
+
+function isNvidiaOnlySettingActivation(key: string, value: string): boolean {
+  if (key === 'upscaler' || key === 'frame_generator') return value === 'dlss'
+  if (key === 'ray_reconstruction') return value === 'on'
+  if (key === 'reflex') return value === 'on' || value === 'boost'
+  if (key === 'dlssPreset') return value !== 'default'
+  if (key === 'dlssInt8') return value !== 'off' && value !== 'default'
+  return false
 }
 
 function isIntelGpu(): boolean {
-  return Boolean(hardware?.gpu && /\bintel\b|\barc\b/i.test(hardware.gpu))
+  if (hardware?.gameVendorId != null) return hardware.gameVendorId === 0x8086
+  return Boolean(hardware?.gameGpu && /\bintel\b|\barc\b/i.test(hardware.gameGpu))
 }
 
-/** The frame generator a launch uses: Auto is DLSS on NVIDIA, else XeSS (FSR when XeSS's files are missing). */
+/** Preferred frame generator for the controls before runtime availability is considered. */
 function effectiveFrameGenerator(): string {
   const gen = settingValue('frame_generator')
   if (gen !== 'default') return gen
-  return isNvidiaGpu() ? 'dlss' : 'xess'
+  if (isNvidiaGpu()) return 'dlss'
+  // Mirror the launch rule: with the game GPU unknown, Auto stays DLSS when Streamline is installed.
+  // Rust keeps the file-based Auto choice only when no vendor was resolved at all.
+  if (hardware?.gameVendorId == null && !hasKnownGameGpu() && dlssFgStackState().streamlineReady) return 'dlss'
+  return 'xess'
+}
+
+function wantsXessRuntime(): boolean {
+  if (settingValue('upscaler') === 'xess') return true
+  const fg = settingValue('frame_generation')
+  if (fg === 'default' || fg === 'off') return false
+  const gen = settingValue('frame_generator')
+  return gen === 'xess' || (gen === 'default' && hasKnownGameGpu() && !isNvidiaGpu())
 }
 
 function frameGenerationOptions(): SegmentedOption[] {
@@ -346,30 +526,17 @@ function frameGenerationOptions(): SegmentedOption[] {
 
 /** DLSS frame generation needs an NVIDIA RTX card; FSR and XeSS stay open. */
 function frameGeneratorOptions(): SegmentedOption[] {
-  if (isNvidiaGpu()) return segmentedTitleControls.frame_generator
+  if (canUseNvidiaOnlySettings()) return segmentedTitleControls.frame_generator
   return segmentedTitleControls.frame_generator.map(opt =>
-    opt.value === 'dlss' ? { ...opt, disabled: true, title: 'Needs an NVIDIA GeForce RTX card.' } : opt,
+    opt.value === 'dlss' ? { ...opt, disabled: true, title: t('Needs an NVIDIA GeForce RTX card.') } : opt,
   )
 }
 
-/**
- * On a card known not to be NVIDIA's, turn off what only runs there:
- * Ray Reconstruction and DLSS INT8, and DLSS frame generation (to XeSS).
- * An unread card is left alone so a later read cannot undo nothing.
- */
-function dropNvidiaOnlySettings(): void {
-  if (!hardware?.gpu || isNvidiaGpu()) return
-  if (config?.launch && config.launch.dlssInt8 !== 'off') {
-    config.launch.dlssInt8 = 'off'
-    void saveConfig('DLSS INT8: Off (needs NVIDIA)').catch(() => undefined)
-  }
-  if (!config?.paths?.dataDir) return
-  if (settingValue('ray_reconstruction') === 'on') {
-    saveTitleSetting('ray_reconstruction', 'off', 'Ray Reconstruction (needs NVIDIA)')
-  }
-  if (settingValue('frame_generator') === 'dlss') {
-    saveTitleSetting('frame_generator', 'xess', 'Frame generator (DLSS needs NVIDIA)')
-  }
+function upscalerOptions(): SegmentedOption[] {
+  if (canUseNvidiaOnlySettings()) return segmentedTitleControls.upscaler
+  return segmentedTitleControls.upscaler.map(opt =>
+    opt.value === 'dlss' ? { ...opt, disabled: true, title: t('Needs an NVIDIA GeForce RTX card.') } : opt,
+  )
 }
 
 function larpRootDir(): string {
@@ -428,6 +595,7 @@ const LOCKED_GRAPHICS_KEYS = new Set<string>([
   ...postfxFields,
   ...worldFields,
   ...upscalingTabFields,
+  ...upscalingNvidiaFields,
   ...advancedEngineFields,
 ])
 
@@ -436,7 +604,12 @@ function isGraphicsLocked(): boolean {
 }
 
 function isDriverBlocked(): boolean {
-  return Boolean(hardware && hardware.vendorId === 0x1002 && !hardware.amdDriverOk)
+  if (!hardware) return false
+  const gameVendorId = hardware?.gameVendorId
+  const amdAdapterPresent =
+    hardware.amdAdapterPresent || (gameVendorId == null && hardware.vendorId === 0x1002)
+  const gameUsesAmd = gameVendorId === 0x1002
+  return (gameUsesAmd || (gameVendorId == null && amdAdapterPresent)) && !hardware.amdDriverOk
 }
 
 function maxUnlockedRank(): number {
@@ -495,13 +668,14 @@ function renderPresetSelectorCard(compact = false): string {
   const activeId = activePresetId()
   const maxRank = maxUnlockedRank()
   const overrideOn = Boolean(config?.launch?.graphicsOverride)
-  const vramGb = hardware?.vramBytes != null ? Math.round(hardware.vramBytes / 1024 ** 3) : null
+  const gameGpuKnown = Boolean(hardware?.gameGpu)
+  const vramGb = gameGpuKnown && hardware?.vramBytes != null ? Math.round(hardware.vramBytes / 1024 ** 3) : null
   const ramGb = hardware?.ramBytes != null ? Math.round(hardware.ramBytes / 1024 ** 3) : null
   const hwParts = [
-    hardware?.gpu ? compactGpuName(hardware.gpu) : null,
+    gameGpuLabel() ? compactGpuName(gameGpuLabel()) : null,
     vramGb != null ? `${vramGb} GB VRAM` : null,
     ramGb != null ? `${ramGb} GB RAM` : null,
-    hardware?.amdDriver ? `Adrenalin ${hardware.amdDriver}` : null,
+    gameGpuKnown && hardware?.gameVendorId === 0x1002 && hardware?.amdDriver ? `Adrenalin ${hardware.amdDriver}` : null,
   ].filter(Boolean)
 
   const cardsHtml = presets
@@ -630,7 +804,6 @@ async function applyGraphicsPreset(
     config = reply.config
     values = reply.settings
     pendingSettingWrites = {}
-    dropNvidiaOnlySettings()
     if (tab === 'Play') {
       renderPane()
     } else if (tab === 'Settings') {
@@ -653,8 +826,8 @@ async function applyGraphicsPreset(
 
 /** Contextual dimming rules inspired by Downhill Revived (`when` + `offHint`). */
 function getFieldDimState(key: string): { disabled: boolean; offHint?: string } {
-  if ((key === 'ray_reconstruction' || key === 'dlssInt8') && !isNvidiaGpu()) {
-    return { disabled: true, offHint: 'Needs an NVIDIA GeForce RTX card.' }
+  if (NVIDIA_ONLY_FIELD_KEYS.has(key) && !canUseNvidiaOnlySettings()) {
+    return { disabled: true, offHint: t('Needs an NVIDIA GeForce RTX card.') }
   }
   if (isGraphicsLocked() && (LOCKED_GRAPHICS_KEYS.has(key) || definitions.get(key)?.advanced)) {
     return {
@@ -887,6 +1060,11 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
 }
 
 function saveTitleSetting(key: string, nextValue: string, label?: string, debounceMs = 0): void {
+  if (!canUseNvidiaOnlySettings() && isNvidiaOnlySettingActivation(key, nextValue)) {
+    setNotice(nvidiaLockedMessage(), true)
+    refreshSettingsViewPreservingFocus()
+    return
+  }
   if (nextValue === 'default') delete values[key]
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
@@ -1024,9 +1202,10 @@ function getTopbarSubtitle(): string {
         : t('{0} / {1} enabled · loaded before the game starts', enabledCount, total)
     }
     case 'Runtimes': {
-      const verified = packages.filter(p => p.status === 'Verified').length
+      const offered = packages.filter(p => canInstallRuntime(p.id))
+      const verified = offered.filter(p => p.status === 'Verified').length
       return runtimesChecked
-        ? `${verified} / ${packages.length} verified · SHA-256`
+        ? `${verified} / ${offered.length} verified · SHA-256`
         : 'Signed runtimes & MFG-Unlocker'
     }
     case 'Console':
@@ -1179,12 +1358,15 @@ function updateChrome(): void {
         : t('Play')
     quickLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${esc(label)}</span>`
     quickLaunch.classList.toggle('is-running', isRunning)
-    quickLaunch.disabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && (!ready || driverBlocked))
-    quickLaunch.title = !isRunning && driverBlocked
-      ? t('Update AMD Adrenalin driver to {0}+ before launching', hardware?.minAmdDriver ?? '26.11.2')
-      : !isRunning && !ready
-        ? 'Finish setup on the Play page first'
-        : ''
+    quickLaunch.disabled =
+      stopping || starting || runtimeBusy || updateInstalling || (!isRunning && (!ready || driverBlocked || !isGpuSafetyReady()))
+    quickLaunch.title = !isRunning && !ready
+      ? 'Finish setup on the Play page first'
+      : !isRunning && !isGpuSafetyReady()
+        ? t('Waiting for GPU detection and game settings to load.')
+        : !isRunning && driverBlocked
+          ? t('Update AMD Adrenalin driver to {0}+ before launching', hardware?.minAmdDriver ?? '26.11.2')
+          : ''
   }
 
   updateHeroButtons()
@@ -1195,13 +1377,23 @@ function updateChrome(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-process]')) {
     const kind = btn.dataset.process
     const driverBlocked = (kind === 'play' || kind === 'shaders') && isDriverBlocked()
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe || driverBlocked
+    const gpuSafetyBlocked = kind === 'play' && !isGpuSafetyReady()
+    const nvidiaBlocked = kind === 'profile' && !canUseNvidiaOnlySettings()
+    btn.disabled =
+      isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe || driverBlocked || gpuSafetyBlocked || nvidiaBlocked
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-runtime]')) {
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || btn.dataset.unavailable === 'true'
+    btn.disabled =
+      isBusyProcess() ||
+      runtimeBusy ||
+      updateInstalling ||
+      btn.dataset.unavailable === 'true' ||
+      !isRuntimeOffered(btn.dataset.package ?? (btn.dataset.runtime === 'all' ? undefined : btn.dataset.runtime)) ||
+      isNvidiaRuntimeLocked(btn.dataset.package ?? btn.dataset.runtime)
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action="install-dlss-fg"]')) {
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe
+    btn.disabled =
+      isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe || !canInstallDlssFg()
   }
 }
 
@@ -1455,7 +1647,7 @@ function renderFirstRunSetup(): string {
 }
 
 function renderMfgBannerOnPlay(): string {
-  if (!isNvidiaGpu()) return ''
+  if (!canUseNvidiaOnlySettings()) return ''
   const stack = dlssFgStackState()
   const fgVal = settingValue('frame_generation')
   const fgActive = fgVal !== 'default' && fgVal !== 'off'
@@ -1484,7 +1676,7 @@ function renderMfgBannerOnPlay(): string {
         <div class="mfg-inline-actions">
           ${
             !usingDlssFg
-              ? `<button type="button" class="btn sm" data-action="apply-best-preset">Enable DLSS FG 2×</button>`
+              ? `<button type="button" class="btn sm" data-action="enable-dlss-fg">Enable DLSS FG 2×</button>`
               : ''
           }
           <label class="switch" title="Toggle built-in MFG-Unlocker">
@@ -1505,21 +1697,15 @@ function renderMfgBannerOnPlay(): string {
         </span>
       </div>
       <div class="mfg-inline-actions">
-        <button type="button" class="btn sm primary" data-action="install-dlss-fg">
+        ${canInstallDlssFg() ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">
           ${icons.download}<span>Install &amp; Unlock</span>
-        </button>
+        </button>` : ''}
       </div>
     </div>`
 }
 
 function renderXessBannerOnPlay(): string {
-  if (!runtimesChecked) return ''
-  const up = settingValue('upscaler')
-  const fg = settingValue('frame_generation')
-  const fgActive = fg !== 'default' && fg !== 'off'
-  const gen = effectiveFrameGenerator()
-  const wantsXess = up === 'xess' || (fgActive && gen === 'xess')
-  if (!wantsXess) return ''
+  if (!runtimesChecked || !wantsXessRuntime() || !isRuntimeOffered('xess')) return ''
   const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')
   if (!missing) return ''
   const unavailable = !config.paths.larpExe
@@ -1572,7 +1758,7 @@ function renderQuickGraphicsInner(): string {
       ${row(
         t('Upscaler'),
         t('Draws at a lower resolution and upscales the picture.'),
-        renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler, locked) +
+        renderSegmentedHtml('setting', 'upscaler', up, upscalerOptions(), locked) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', locked || up === 'off'),
       )}
       ${row(
@@ -1597,13 +1783,17 @@ function renderQuickGraphicsInner(): string {
 
 function updateQuickGraphics(): void {
   const host = el('quick-graphics-body')
-  if (host) host.innerHTML = renderQuickGraphicsInner()
+  if (host) {
+    if (!gpuDetectionComplete) gpuViewRenderedDuringDetection = true
+    host.innerHTML = renderQuickGraphicsInner()
+  }
   updateChrome()
 }
 
 function renderFactsBarInner(): string {
-  const gpuShort = compactGpuName(hardware?.gpu)
-  const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
+  const gameGpu = gameGpuLabel()
+  const gpuShort = compactGpuName(gameGpu)
+  const vram = hardware?.gameGpu && hardware.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : 'Not set'
   const verifiedCount = coreRuntimes().filter(p => p.status === 'Verified').length
@@ -1616,7 +1806,7 @@ function renderFactsBarInner(): string {
       : `${totalCount - verifiedCount} runtime${totalCount - verifiedCount === 1 ? '' : 's'} missing`
 
   return `
-    <span class="fact-item" title="${esc(hardware?.gpu ?? '')}">
+    <span class="fact-item" title="${esc((gameGpu ?? '') + (hardware?.gameGpuAssumed ? ' · ' + t('Assumed from the high-performance GPU. Set a Windows graphics preference for vodka.exe to confirm.') : ''))}">
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
     </span>
@@ -1709,6 +1899,8 @@ function renderTitleSettingRow(def: Definition): string {
   const current = isRes ? config.launch.resolution : settingValue(def.key)
   const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
+  const canClearNvidia = NVIDIA_ONLY_FIELD_KEYS.has(def.key) && !canUseNvidiaOnlySettings() && modified &&
+    (def.key !== 'reflex' && def.key !== 'ray_reconstruction' || current !== 'off')
   const id = 'setting-' + def.key
   const desc = dim.disabled && dim.offHint ? dim.offHint : friendlyDescriptions[def.key] ?? def.description
 
@@ -1726,11 +1918,13 @@ function renderTitleSettingRow(def: Definition): string {
       </div>`
   } else if (!isRes && segmentedTitleControls[def.key]) {
     const segOptions =
-      def.key === 'frame_generation'
-        ? frameGenerationOptions()
-        : def.key === 'frame_generator'
-          ? frameGeneratorOptions()
-          : segmentedTitleControls[def.key]
+      def.key === 'upscaler'
+        ? upscalerOptions()
+        : def.key === 'frame_generation'
+          ? frameGenerationOptions()
+          : def.key === 'frame_generator'
+            ? frameGeneratorOptions()
+            : segmentedTitleControls[def.key]
     controlHtml = renderSegmentedHtml('setting', def.key, current, segOptions, dim.disabled)
   } else if (!isRes && isBinarySwitchDef(def)) {
     controlHtml = renderSegmentedHtml(
@@ -1751,9 +1945,12 @@ function renderTitleSettingRow(def: Definition): string {
       : def.defaultDetail
         ? `${t('Auto')} (${t(formatChoiceLabel(def.defaultDetail))})`
         : t('Auto')
+    const choices = choicesFor(def.key, def.choices).filter(
+      choice => def.key !== 'upscaler' || canUseNvidiaOnlySettings() || choice !== 'dlss',
+    )
     const opts: [string, string][] = [
       ['default', defaultLabel],
-      ...choicesFor(def.key, def.choices).map(choice => [choice, t(formatChoiceLabel(choice))] as [string, string]),
+      ...choices.map(choice => [choice, t(formatChoiceLabel(choice))] as [string, string]),
     ]
     const attr = isRes ? 'data-option="resolution"' : `data-setting="${esc(def.key)}"`
     controlHtml = `
@@ -1766,7 +1963,7 @@ function renderTitleSettingRow(def: Definition): string {
   }
 
   return `
-    <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(def.key)}">
+    <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''} ${canClearNvidia ? 'is-nvidia-clearable' : ''}" data-row-key="${esc(def.key)}">
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(t(def.label))}</label>
@@ -1777,7 +1974,7 @@ function renderTitleSettingRow(def: Definition): string {
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="${isRes ? 'option' : 'setting'}" data-revert-key="${esc(def.key)}"
-          title="Reset ${esc(t(def.label))}" aria-label="Reset ${esc(t(def.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="${esc(t(canClearNvidia ? 'Turn off {0}' : 'Reset {0}', t(def.label)))}" aria-label="${esc(t(canClearNvidia ? 'Turn off {0}' : 'Reset {0}', t(def.label)))}"${dim.disabled && !canClearNvidia ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -1788,6 +1985,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   const val = config.launch[field.key]
   const modified = isLaunchModified(field.key)
   const dim = getFieldDimState(field.key)
+  const canClearNvidia = NVIDIA_ONLY_FIELD_KEYS.has(field.key) && !canUseNvidiaOnlySettings() && modified
 
   let desc = dim.disabled && dim.offHint ? dim.offHint : field.description
   let extraAction = ''
@@ -1799,15 +1997,16 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
         desc = 'MFG-Unlocker v1.7.3 verified — unlocks native DLSS Frame Gen (2×–4×) on RTX 20/30/40.'
       } else {
         desc = 'Requires NVIDIA Streamline + MFG-Unlocker runtimes to unlock DLSS Frame Gen on RTX 20/30/40.'
-        extraAction = `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install</span></button>`
+        if (canInstallDlssFg()) extraAction = `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install</span></button>`
       }
     }
   }
 
   if (field.control === 'dll') {
     const strVal = String(val ?? '')
+    const disabled = dim.disabled ? ' disabled' : ''
     return `
-      <div class="setting-row is-path-row ${modified ? 'is-modified' : ''}" data-row-key="${esc(field.key)}">
+      <div class="setting-row is-path-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''} ${canClearNvidia ? 'is-nvidia-clearable' : ''}" data-row-key="${esc(field.key)}">
         <div class="setting-path-head">
           <div class="setting-info">
             <div class="setting-label-row">
@@ -1818,13 +2017,13 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           </div>
           <button type="button" class="btn sm icon-only ghost revert-btn"
             data-revert-kind="option" data-revert-key="${esc(field.key)}"
-            title="Clear ${esc(field.label)}" aria-label="Clear ${esc(field.label)}">${icons.revert}</button>
+            title="${esc(t('Clear {0}', t(field.label)))}" aria-label="${esc(t('Clear {0}', t(field.label)))}"${dim.disabled && !canClearNvidia ? ' disabled' : ''}>${icons.revert}</button>
         </div>
         <div class="path-input-group">
           <input class="input" id="${id}" data-path="mfgUnlocker" spellcheck="false"
-            value="${esc(strVal)}" placeholder="Auto · uses built-in mfg/MFGUnlocker.dll" title="${esc(strVal)}">
-          ${strVal ? `<button type="button" class="btn sm icon-only ghost" data-clear-path="mfgUnlocker" title="Clear override" aria-label="Clear override">${icons.close}</button>` : ''}
-          <button type="button" class="btn sm" data-pick="mfgUnlocker">${icons.folder}<span>Browse</span></button>
+            value="${esc(strVal)}" placeholder="Auto · uses built-in mfg/MFGUnlocker.dll" title="${esc(strVal)}"${disabled}>
+          ${strVal ? `<button type="button" class="btn sm icon-only ghost" data-clear-path="mfgUnlocker" title="Clear override" aria-label="Clear override"${disabled}>${icons.close}</button>` : ''}
+          <button type="button" class="btn sm" data-pick="mfgUnlocker"${disabled}>${icons.folder}<span>Browse</span></button>
         </div>
       </div>`
   }
@@ -1871,7 +2070,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   }
 
   return `
-    <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(field.key)}">
+    <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''} ${canClearNvidia ? 'is-nvidia-clearable' : ''}" data-row-key="${esc(field.key)}">
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(t(field.label))}</label>
@@ -1882,7 +2081,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="option" data-revert-key="${esc(field.key)}"
-          title="Reset ${esc(t(field.label))}" aria-label="Reset ${esc(t(field.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="${esc(t('Reset {0}', t(field.label)))}" aria-label="${esc(t('Reset {0}', t(field.label)))}"${dim.disabled && !canClearNvidia ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -1928,11 +2127,69 @@ function renderFieldByKey(key: string): string {
   return ''
 }
 
+function renderNvidiaSettingsSection(fields: string[], extraRows = ''): string {
+  const dangerControl = canOfferNvidiaOptIn() && gpuDetectionComplete && !isNvidiaGpu()
+    ? `
+      <div class="callout" role="alert">
+        <div class="callout-body">
+          <span class="dot warn" aria-hidden="true"></span>
+          <p class="callout-text">
+            <strong>${esc(t('The game GPU is not confirmed as NVIDIA.'))}</strong>
+            ${esc(t('These settings may crash the game or cause rendering issues.'))}
+            ${esc(t('Saved NVIDIA settings are preserved. Game launch and shader prep are blocked until you clear them or enable the risk opt-in.'))}
+            ${esc(t('Use the reset button beside a saved setting to clear it.'))}
+          </p>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-info">
+          <label class="setting-label" for="nvidia-danger-enable">${esc(t('Enable NVIDIA settings anyway (dangerous)'))}</label>
+          <p class="setting-desc">${esc(t('This opt-in lasts only until the launcher closes.'))}</p>
+        </div>
+        <div class="setting-control-cell">
+          <label class="switch" title="${esc(t('Enable NVIDIA settings anyway (dangerous)'))}">
+            <input id="nvidia-danger-enable" type="checkbox" data-nvidia-danger-enable${dangerousNvidiaSettingsEnabled ? ' checked' : ''}>
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      </div>`
+    : gpuDetectionComplete && !isNvidiaGpu()
+      ? `<div class="callout" role="status">${esc(
+          (hasKnownGameGpu() ? t('No NVIDIA card was detected.') : t('Could not identify the active game GPU. NVIDIA-only settings remain locked.')) + ' ' +
+          t('Saved NVIDIA settings are preserved. Game launch and shader prep are blocked until you clear them.') + ' ' +
+          t('Use the reset button beside a saved setting to clear it.'),
+        )}</div>`
+      : ''
+
+  return `
+    <section class="adv-section nvidia-only-settings" aria-label="${esc(t('NVIDIA-only settings'))}">
+      <h3 class="adv-section-title">${esc(t('NVIDIA-only settings'))}</h3>
+      ${dangerControl}
+      <div class="flat-rows">${fields.map(renderFieldByKey).join('')}${extraRows}</div>
+    </section>`
+}
+
+function renderNvidiaDriverProfileRow(): string {
+  const disabled = !canUseNvidiaOnlySettings()
+  return `
+    <div class="setting-row ${disabled ? 'is-dimmed' : ''}">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">${esc(t('NVIDIA Driver Shader Profile'))}</span></div>
+        <p class="setting-desc">${t('Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (may ask for admin rights).')}</p>
+      </div>
+      <div class="setting-control-cell">
+        <button type="button" class="btn sm" data-process="profile"${disabled ? ' disabled' : ''}>
+          ${icons.spark}<span>${esc(t('Apply NV Profile'))}</span>
+        </button>
+      </div>
+    </div>`
+}
+
 function renderUpscalingCallout(): string {
   const nvidia = isNvidiaGpu()
   const stack = dlssFgStackState()
 
-  if (!nvidia) {
+  if (isAmdGpu()) {
     return `
       <div class="callout" role="note">
         <div class="callout-body">
@@ -1946,6 +2203,7 @@ function renderUpscalingCallout(): string {
         </div>
       </div>`
   }
+  if (!nvidia) return ''
 
   const needsInstall = stack.checked && (!stack.streamlineReady || !stack.mfgReady)
   return `
@@ -1958,7 +2216,7 @@ function renderUpscalingCallout(): string {
       </div>
       <div class="callout-actions">
         ${
-          needsInstall
+          needsInstall && canInstallDlssFg()
             ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install DLSS FG + MFG</span></button>`
             : ''
         }
@@ -1970,18 +2228,15 @@ function renderUpscalingCallout(): string {
 function renderDlssRuntimeCallouts(): string {
   if (!runtimesChecked) return ''
   const dlssAvailable = !getFieldDimState('dlssInt8').disabled
-  const fg = settingValue('frame_generation')
-  const fgActive = fg !== 'default' && fg !== 'off'
-  const wantsXess = settingValue('upscaler') === 'xess' || (fgActive && effectiveFrameGenerator() === 'xess')
   const features = [
-    { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
+    { enabled: wantsXessRuntime(), id: 'xess', label: 'Intel XeSS 3.0.2' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
     { enabled: dlssAvailable && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
   ]
   const unavailable = !config.paths.larpExe
   const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
   return features
-    .filter(({ enabled, id }) => enabled && packages.some(pkg => pkg.id === id && pkg.status === 'Missing'))
+    .filter(({ enabled, id }) => enabled && isRuntimeOffered(id) && packages.some(pkg => pkg.id === id && pkg.status === 'Missing'))
     .map(({ id, label }) => `
       <div class="callout" role="note">
         <div class="callout-body">
@@ -2641,6 +2896,7 @@ function renderKeybindsTab(): string {
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
+  if (!gpuDetectionComplete) gpuViewRenderedDuringDetection = true
 
   // Update underline tabs active state
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')) {
@@ -2675,7 +2931,8 @@ function drawSettingsTabContent(): void {
       ${renderLockedNoticeBanner()}
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
-      <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>`
+      <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>
+      ${renderNvidiaSettingsSection(upscalingNvidiaFields)}`
     return
   }
 
@@ -2700,7 +2957,7 @@ function drawSettingsTabContent(): void {
       </div>
       ${renderAppearanceSection()}
       <div class="adv-section">
-        <h3 class="adv-section-title">${esc(t('Paths & Driver Profile'))}</h3>
+        <h3 class="adv-section-title">${esc(t('Paths'))}</h3>
         <div class="flat-rows">
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
           <div class="setting-row">
@@ -2714,19 +2971,9 @@ function drawSettingsTabContent(): void {
               <button type="button" class="btn sm" data-action="add-defender-exclusion">${icons.shieldCheck}<span>${esc(t('Add Defender Exclusions'))}</span></button>
             </div>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-label-row">
-                <span class="setting-label">${esc(t('NVIDIA Driver Shader Profile'))}</span>
-              </div>
-              <p class="setting-desc">${t('Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (may ask for admin rights).')}</p>
-            </div>
-            <div class="setting-control-cell">
-              <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>${esc(t('Apply NV Profile'))}</span></button>
-            </div>
-          </div>
         </div>
-      </div>`
+      </div>
+      ${renderNvidiaSettingsSection([], renderNvidiaDriverProfileRow())}`
     updateChrome()
     return
   }
@@ -2877,6 +3124,14 @@ function drawSettingsTabContent(): void {
       </details>`
   }
 
+  const visibleNvidiaFields = advancedNvidiaFields.filter(key => {
+    const field = launchFields.find(item => item.key === key)
+    return !field || matches('nvidia settings mfg unlocker', key, field.label, field.description)
+  })
+  if (visibleNvidiaFields.length) {
+    sections += renderNvidiaSettingsSection(visibleNvidiaFields)
+  }
+
   host.innerHTML = `
     ${renderLockedNoticeBanner()}
     <div class="adv-search-row">
@@ -2944,14 +3199,41 @@ function refreshSettingsViewPreservingFocus(): void {
       ? activeEl.id || activeEl.dataset.segKey || activeEl.dataset.option || activeEl.dataset.setting
       : undefined
   const activeSegVal = activeEl instanceof HTMLElement ? activeEl.dataset.segValue : undefined
+  const activeEnvVal = activeEl instanceof HTMLElement ? activeEl.dataset.envVal : undefined
+  const customEnvInputs = ['custom-env-key', 'custom-env-val'].map(id => ({
+    id,
+    value: el<HTMLInputElement>(id)?.value,
+  }))
+  const activeTextInput =
+    activeEl instanceof HTMLTextAreaElement ||
+    (activeEl instanceof HTMLInputElement && ['text', 'search', 'url', 'tel', 'password'].includes(activeEl.type))
+    ? activeEl
+    : undefined
+  const activeValue = activeTextInput?.value
+  const selectionStart = activeTextInput?.selectionStart
+  const selectionEnd = activeTextInput?.selectionEnd
+  const selectionDirection = activeTextInput?.selectionDirection
   drawSettingsTabContent()
-  if (activeKey) {
-    const nextFocus = activeSegVal
+  for (const { id, value } of customEnvInputs) {
+    const input = el<HTMLInputElement>(id)
+    if (input && value !== undefined) input.value = value
+  }
+  if (activeKey || activeEnvVal !== undefined) {
+    const nextFocus = activeEnvVal !== undefined
+      ? document.querySelector<HTMLElement>(`input[data-env-val="${CSS.escape(activeEnvVal)}"]`)
+      : activeKey && activeSegVal
       ? document.querySelector<HTMLElement>(
           `button[data-seg-key="${CSS.escape(activeKey)}"][data-seg-value="${CSS.escape(activeSegVal)}"]`,
         )
-      : el(activeKey)
+      : activeKey ? el(activeKey) : undefined
+    if (activeValue !== undefined && (nextFocus instanceof HTMLInputElement || nextFocus instanceof HTMLTextAreaElement)) {
+      nextFocus.value = activeValue
+    }
     nextFocus?.focus({ preventScroll: true })
+    if (activeTextInput && (nextFocus instanceof HTMLInputElement || nextFocus instanceof HTMLTextAreaElement) &&
+      selectionStart != null && selectionEnd != null) {
+      nextFocus.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined)
+    }
   }
 }
 
@@ -3314,12 +3596,11 @@ function renderRuntimeBadgeHtml(status: string): string {
 function renderRuntimes(): string {
   const root = larpRootDir()
   const missingCount = coreRuntimes().filter(p => p.status === 'Missing').length
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
+  const usablePackages = packages.filter(p => canInstallRuntime(p.id))
+  const verifiedCount = usablePackages.filter(p => p.status === 'Verified').length
   const canInstallAll = missingCount > 0 && !!config.paths.larpExe
 
-  const listHtml = packages.length
-    ? packages
-        .map(pkg => {
+  const renderRow = (pkg: Package): string => {
           const isDownloading = runtimeBusy && runtimeProgress?.id === pkg.id
           const status = isDownloading ? 'Downloading' : pkg.status
           const installLabel = pkg.status === 'Installed' ? 'Repair' : 'Install'
@@ -3335,15 +3616,18 @@ function renderRuntimes(): string {
                   : 'hollow'
           const missingNote = pkg.missing.length ? `Missing: ${pkg.missing.join(', ')}` : ''
           const mismatchNote = pkg.mismatched.length ? `SHA-256 differs: ${pkg.mismatched.join(', ')}` : ''
+          const locked = isNvidiaRuntimeLocked(pkg.id)
+          const lockedAttr = locked ? ' disabled' : ''
 
           return `
-            <article class="runtime-row">
+            <article class="runtime-row${locked ? ' is-locked' : ''}">
               <div class="runtime-info">
                 <div class="runtime-title-line">
                   <span class="dot ${dotCls}" id="rt-dot-${esc(pkg.id)}"></span>
                   <h2 class="runtime-title">${esc(pkg.title)}</h2>
                   ${highlight ? `<span class="runtime-tag">${esc(highlight)}</span>` : ''}
                   <span class="runtime-folder-tag">${esc(folderDisp)}</span>
+                  ${locked ? `<span class="runtime-tag setup-tag-warn" title="${esc(t('NVIDIA runtimes are locked because the game GPU is not an NVIDIA GPU.'))}">${esc(t('Requires NVIDIA GPU'))}</span>` : ''}
                 </div>
                 <p class="runtime-detail">${esc(pkg.detail)}</p>
                 ${missingNote ? `<p class="runtime-files-note">${esc(missingNote)}</p>` : ''}
@@ -3353,10 +3637,10 @@ function renderRuntimes(): string {
                 <span class="verify-badge" id="badge-${esc(pkg.id)}" data-status="${esc(status)}">${renderRuntimeBadgeHtml(status)}</span>
                 ${
                   pkg.status !== 'Verified'
-                    ? `<button type="button" class="btn sm primary" data-runtime="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}">${icons.download}<span>${installLabel}</span></button>`
+                    ? `<button type="button" class="btn sm primary" data-runtime="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}"${lockedAttr}>${icons.download}<span>${installLabel}</span></button>`
                     : ''
                 }
-                <button type="button" class="btn sm" data-runtime="import" data-package="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}" title="Import local verified files">
+                <button type="button" class="btn sm" data-runtime="import" data-package="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}"${lockedAttr} title="Import local verified files">
                   ${icons.upload}<span>Import</span>
                 </button>
                 <button type="button" class="btn sm ghost" data-open-runtime-folder="${esc(pkg.id)}" ${!root ? 'disabled' : ''} title="Open ${esc(runtimeFolderFor(pkg) || 'runtime folder')}">
@@ -3373,7 +3657,18 @@ function renderRuntimes(): string {
                 </div>
               </div>
             </article>`
-        })
+  }
+  const visiblePackages = packages.filter(pkg => isRuntimeOffered(pkg.id))
+  const listHtml = visiblePackages.length
+    ? RUNTIME_CATEGORY_ORDER.map(({ id, label }) => {
+        const rows = visiblePackages.filter(pkg => runtimeCategory(pkg.id) === id)
+        if (!rows.length) return ''
+        return `
+          <div class="runtime-group" data-runtime-category="${id}">
+            <h3 class="adv-group-title runtime-group-title">${esc(t(label))}</h3>
+            ${rows.map(renderRow).join('')}
+          </div>`
+      })
         .join('')
     : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure vodka.exe first to inspect runtimes.'}</div>`
 
@@ -3384,8 +3679,8 @@ function renderRuntimes(): string {
           <div class="runtimes-summary-top">
             <span class="card-title">Verified Runtimes &amp; MFG-Unlocker</span>
             <span class="readiness-pill">
-              <span class="dot ${verifiedCount === packages.length && packages.length > 0 ? 'ok' : 'warn'}"></span>
-              <span>${verifiedCount}/${packages.length || 8} Verified</span>
+              <span class="dot ${verifiedCount === usablePackages.length && usablePackages.length > 0 ? 'ok' : 'warn'}"></span>
+              <span>${verifiedCount}/${usablePackages.length || 8} Verified</span>
             </span>
           </div>
           <div class="runtimes-dir">
@@ -3737,6 +4032,7 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
+  if (tab === 'Play' && !gpuDetectionComplete) gpuViewRenderedDuringDetection = true
 
   canvas.classList.toggle('is-console', tab === 'Console')
   pane.setAttribute('aria-labelledby', 'tab-' + tab)
@@ -3835,32 +4131,140 @@ async function refreshReady(): Promise<void> {
   }
 }
 
+function refreshHardware(background = false): Promise<boolean> {
+  hardwareRefresh = detectHardware(background)
+  return hardwareRefresh
+}
+
+async function waitForHardwareRefresh(): Promise<boolean> {
+  while (hardwareRefresh) {
+    const request = hardwareRefresh
+    const ok = await request
+    if (hardwareRefresh === request) return ok
+  }
+  return false
+}
+
+async function detectHardware(background: boolean): Promise<boolean> {
+  const request = ++hardwareRequest
+  const larpExe = config.paths.larpExe
+  const cpuOptimized = config.launch.cpuOptimized
+  // A background refresh (window focus) keeps the last result usable; Play, shader prep and the
+  // NVIDIA profile re-detect with a blocking refresh, and the backend checks again at launch.
+  if (!background || !hardware) {
+    gpuDetectionComplete = false
+    updateChrome()
+  }
+  try {
+    const result = await invoke<Hardware>('hardware_info', { larpExe, cpuOptimized })
+    if (request !== hardwareRequest) return false
+    if (larpExe !== config.paths.larpExe || cpuOptimized !== config.launch.cpuOptimized) return refreshHardware(background)
+    const changed = JSON.stringify(hardware) !== JSON.stringify(result)
+    if (
+      hardware?.gameVendorId !== result.gameVendorId ||
+      hardware?.gameGpu !== result.gameGpu ||
+      hardware?.amdAdapterPresent !== result.amdAdapterPresent ||
+      hardware?.nvidiaAdapterPresent !== result.nvidiaAdapterPresent
+    ) {
+      dangerousNvidiaSettingsEnabled = false
+      launchAnywayWithNvidiaSettings = false
+    }
+    hardware = result
+    gpuDetectionComplete = true
+    hardwareDetectedAt = Date.now()
+    if (changed || !background || gpuViewRenderedDuringDetection) {
+      gpuViewRenderedDuringDetection = false
+      if (tab === 'Play') {
+        updateFactsBar()
+        updateQuickGraphics()
+      } else if (tab === 'Settings') {
+        refreshSettingsViewPreservingFocus()
+      } else if (tab === 'Runtimes') {
+        renderPane()
+      }
+    }
+    if (!hasKnownGameGpu() && !settingsLoadFailure && (!background || changed)) {
+      setNotice(
+        t('Could not identify the active game GPU. NVIDIA-only settings remain locked.') + ' ' +
+        t('If NVIDIA-only settings are enabled, clear them before launching.'),
+        true,
+      )
+    }
+    updateChrome()
+    return true
+  } catch (error) {
+    if (request !== hardwareRequest) return false
+    hardware = undefined
+    dangerousNvidiaSettingsEnabled = false
+    launchAnywayWithNvidiaSettings = false
+    gpuDetectionComplete = true
+    gpuViewRenderedDuringDetection = false
+    if (!settingsLoadFailure) {
+      setNotice(
+        `${String(error)}\n${t('Could not identify the active game GPU. NVIDIA-only settings remain locked.')} ${t('If NVIDIA-only settings are enabled, clear them before launching.')}`,
+        true,
+      )
+    }
+    if (tab === 'Play') updateQuickGraphics()
+    else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+    else if (tab === 'Runtimes') renderPane()
+    updateChrome()
+    return false
+  }
+}
+
 async function refreshSettings(report = false): Promise<void> {
   if (savingCount > 0 || Object.keys(pendingSettingWrites).length > 0 || !config.paths.dataDir) return
+  if (report) {
+    initialSettingsLoaded = false
+    updateChrome()
+  }
   const request = ++settingsRequest
   try {
     const snapshot = await invoke<Values>('load_settings', { dataDir: config.paths.dataDir })
     if (request !== settingsRequest) return
     const changed = JSON.stringify(snapshot) !== JSON.stringify(values)
     values = snapshot
-    dropNvidiaOnlySettings()
+    initialSettingsLoaded = true
+    if (settingsLoadFailure && notice?.text === settingsLoadFailure) setNotice()
+    settingsLoadFailure = undefined
     if (changed) {
       if (tab === 'Play') updateQuickGraphics()
       else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
     }
+    updateChrome()
     if (report) setNotice('Reloaded settings.ini from disk.')
   } catch (error) {
-    if (report && request === settingsRequest) setNotice(error, true)
+    if (request === settingsRequest) {
+      if (report || !initialSettingsLoaded) {
+        const message = t('Could not load game settings: {0}', String(error))
+        if (settingsLoadFailure !== message || report) {
+          setNotice(message, true, [{ label: t('Retry'), action: 'reload-settings' }])
+        }
+        settingsLoadFailure = message
+      }
+      updateChrome()
+    }
   }
 }
 
 async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Promise<void> {
+  if (key === 'mfgUnlocker' && value && !canUseNvidiaOnlySettings()) {
+    setNotice(nvidiaLockedMessage(), true)
+    return
+  }
   const previous = key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]
   if (value === previous) return
   const input = el<HTMLInputElement>('path-' + key)
   try {
     await invoke<void>('check_path', { key, path: value })
-    if (key === 'dataDir') await flushSettingWrites()
+    if (key === 'dataDir') {
+      await flushSettingWrites()
+      initialSettingsLoaded = false
+      settingsRequest++
+      values = {}
+      updateChrome()
+    }
     if (key === 'mfgUnlocker') config.launch.mfgUnlocker = value
     else config.paths[key] = value
     if (input) input.value = input.title = value
@@ -3868,10 +4272,8 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
     await saveConfig(key === 'mfgUnlocker' ? 'Custom MFG DLL' : pathFields.find(f => f.key === key)?.label)
 
     if (key === 'dataDir') {
-      settingsRequest++
-      values = {}
       await refreshSettings()
-      if (previous) {
+      if (previous && initialSettingsLoaded) {
         setNotice(`Data folder changed. Existing saves in "${previous}" were not moved — use PC Setup → Import Saves if you want to copy them here.`)
       }
     }
@@ -3880,6 +4282,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       await refreshBindings()
     }
     if (key === 'larpExe') {
+      void refreshHardware()
       packages = []
       runtimesChecked = false
       runtimeRequest++
@@ -3897,6 +4300,10 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
 }
 
 async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
+  if (key === 'mfgUnlocker' && !canUseNvidiaOnlySettings()) {
+    setNotice(nvidiaLockedMessage(), true)
+    return
+  }
   const field = pathFields.find(f => f.key === key)
   const ext = key === 'mfgUnlocker' ? 'dll' : field?.ext
   const current = key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]
@@ -3987,6 +4394,14 @@ async function commitCustomEnvInput(): Promise<'empty' | 'invalid' | 'saved'> {
 
 async function launchProcess(kind: ProcessKind): Promise<void> {
   if (isBusyProcess() || runtimeBusy) return
+  if (kind === 'play' && !isGpuSafetyReady()) {
+    setNotice(t('Waiting for GPU detection and game settings to load.'), true)
+    return
+  }
+  if (kind === 'profile' && !canUseNvidiaOnlySettings()) {
+    setNotice(nvidiaLockedMessage(), true)
+    return
+  }
   if (kind === 'play' && !ready) return
   if (kind === 'play' && (await commitCustomEnvInput()) === 'invalid') return
   starting = true
@@ -3997,6 +4412,38 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
   try {
     await flushSettingWrites()
     await Promise.all([configQueue, settingsQueue, bindingsQueue])
+    if (kind === 'play' || kind === 'profile' || kind === 'shaders') {
+      if (!(await refreshHardware())) {
+        if (!notice) setNotice(t('GPU detection changed while starting. Try again.'), true)
+        return
+      }
+      if (kind === 'profile' && !canUseNvidiaOnlySettings()) {
+        setNotice(nvidiaLockedMessage(), true)
+        return
+      }
+      if (
+        (kind === 'play' || kind === 'shaders') &&
+        hasEnabledNvidiaOnlySettings() &&
+        !canUseNvidiaOnlySettings() &&
+        !launchAnywayWithNvidiaSettings
+      ) {
+        blockedLaunchKind = kind
+        setNotice(
+          t('NVIDIA-only settings are enabled, but the game GPU is not confirmed as NVIDIA.') + ' ' +
+          t('Clear those settings or enable the NVIDIA-only opt-in before launching.'),
+          true,
+          [
+            { label: t('Clear NVIDIA settings'), action: 'clear-nvidia-settings', primary: true },
+            { label: t('Launch anyway'), action: 'launch-anyway-nvidia' },
+          ],
+        )
+        return
+      }
+      if (kind === 'play' && isDriverBlocked()) {
+        setNotice(t('Update AMD Adrenalin driver to {0}+ before launching', hardware?.minAmdDriver ?? '26.11.2'), true)
+        return
+      }
+    }
     await invoke<void>('start_process', { config, kind, changes: {} })
   } catch (error) {
     telemetry.startedAt = null
@@ -4049,8 +4496,15 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   }
 }
 
-async function installRuntimeIds(ids: string[]): Promise<void> {
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return
+function checkRuntimeTarget(larpExe: string): boolean {
+  if (larpExe === config.paths.larpExe) return true
+  setNotice(t('The game executable changed during the runtime operation. Try again for the current executable.'), true)
+  return false
+}
+
+async function installRuntimeIds(ids: string[]): Promise<boolean> {
+  const larpExe = config.paths.larpExe
+  if (runtimeBusy || isBusyProcess() || !larpExe || !ids.length) return false
   runtimeBusy = true
   runtimeRequest++
   runtimeLoading = false
@@ -4058,18 +4512,23 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
   updateChrome()
 
   try {
-    const larpExe = config.paths.larpExe
     for (const id of ids) {
+      if (NVIDIA_RUNTIME_IDS.has(id) && !gpuDetectionComplete && !(await waitForHardwareRefresh())) return false
+      if (!checkRuntimeTarget(larpExe) || !checkRuntimeAvailability(id)) return false
       runtimeProgress = { id, message: `Installing ${id}…`, bytes: 0, total: null }
       updateChrome()
       drawRuntimeProgress()
-      packages = await invoke<Package[]>('install_runtimes', { larpExe, id })
+      const next = await invoke<Package[]>('install_runtimes', { larpExe, id })
+      if (!checkRuntimeTarget(larpExe)) return false
+      packages = next
     }
     runtimesChecked = true
     setNotice('Installed and verified DLSS Frame Gen + MFG-Unlocker runtimes.')
+    return true
   } catch (error) {
     setNotice(error, true)
     await refreshRuntimes(false)
+    return false
   } finally {
     runtimeBusy = false
     runtimeProgress = undefined
@@ -4087,7 +4546,10 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
 }
 
 async function runRuntimeAction(act: string, id?: string): Promise<void> {
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe) return
+  const larpExe = config.paths.larpExe
+  if (runtimeBusy || isBusyProcess() || !larpExe) return
+  const packageId = act === 'import' ? id : act
+  if (!checkRuntimeAvailability(packageId)) return
   let files: string[] = []
   if (act === 'import') {
     const selection = await open({
@@ -4097,6 +4559,11 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     })
     files = Array.isArray(selection) ? selection : selection ? [selection] : []
     if (!files.length || runtimeBusy || isBusyProcess()) return
+    if (packageId && NVIDIA_RUNTIME_IDS.has(packageId)) {
+      void refreshHardware()
+      if (!(await waitForHardwareRefresh())) return
+    }
+    if (runtimeBusy || isBusyProcess() || !checkRuntimeTarget(larpExe) || !checkRuntimeAvailability(packageId)) return
   }
 
   runtimeBusy = true
@@ -4113,11 +4580,11 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
   setNotice()
 
   try {
-    const larpExe = config.paths.larpExe
-    packages =
-      act === 'import'
-        ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
-        : await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    const next = act === 'import'
+      ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
+      : await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    if (!checkRuntimeTarget(larpExe)) return
+    packages = next
     runtimesChecked = true
     setNotice(act === 'import' ? 'Verified and imported runtime files.' : 'Runtime installation complete.')
   } catch (error) {
@@ -4166,8 +4633,21 @@ async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
  * ============================================================================ */
 
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
+  if (NVIDIA_ONLY_FIELD_KEYS.has(key) && !canUseNvidiaOnlySettings()) {
+    const safe =
+      (key === 'useMfgUnlocker' && value === false) ||
+      (key === 'mfgUnlocker' && value === '') ||
+      (key === 'dlssPreset' && value === 'default') ||
+      (key === 'dlssInt8' && (value === 'off' || value === 'default'))
+    if (!safe) {
+      setNotice(nvidiaLockedMessage(), true)
+      refreshSettingsViewPreservingFocus()
+      return
+    }
+  }
   Object.assign(config.launch, { [key]: value })
   if (key === 'console') dropNativeOnSeriesS()
+  if (key === 'cpuOptimized') void refreshHardware()
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
@@ -4177,6 +4657,11 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
 
 function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
   if (!target.reportValidity()) return
+  if (NVIDIA_ONLY_FIELD_KEYS.has(key) && !canUseNvidiaOnlySettings()) {
+    setNotice(nvidiaLockedMessage(), true)
+    drawSettingsTabContent()
+    return
+  }
   const field = launchFields.find(f => f.key === key)
   let value: string | boolean | number | null = target.value
   if (target instanceof HTMLInputElement) {
@@ -4195,8 +4680,16 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   setLaunchOptionValue(key, value)
 }
 
-function applyBestPreset(): void {
-  const nvidia = isNvidiaGpu()
+function applyBestPreset(forceDlss = false): void {
+  if (!gpuDetectionComplete) {
+    setNotice(t('Waiting for GPU detection and game settings to load.'), true)
+    return
+  }
+  if (forceDlss && !canUseNvidiaOnlySettings()) {
+    setNotice(nvidiaLockedMessage(), true)
+    return
+  }
+  const nvidia = forceDlss || isNvidiaGpu()
   if (nvidia) {
     config.launch.useMfgUnlocker = true
     void saveConfig('MFG-Unlocker: On').catch(() => undefined)
@@ -4295,12 +4788,13 @@ async function resetActiveSettingsTab(): Promise<void> {
     launchChanged = resetKeys([...graphicsTabFields, ...postfxFields, ...worldFields])
   } else if (settingsTab === 'upscaling') {
     tabLabel = 'Upscaling & Frame Gen'
-    launchChanged = resetKeys(upscalingTabFields)
+    launchChanged = resetKeys([...upscalingTabFields, ...upscalingNvidiaFields])
   } else if (settingsTab === 'advanced') {
     tabLabel = 'Advanced'
     const allAdv = [
       ...advancedEngineFields,
       ...advancedOverrideFields,
+      ...advancedNvidiaFields,
       ...[...definitions.values()].filter(d => d.advanced).map(d => d.key),
     ]
     launchChanged = resetKeys(allAdv)
@@ -4390,7 +4884,11 @@ async function applySetupFix(id: string): Promise<boolean> {
     } else if (id === 'gpu') {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
-      await invoke<void>('open_link', { name: hardware?.vendorId === 0x1002 ? 'amd-driver' : 'nvidia-driver' })
+      const link = setupChecks.find(check => check.id === 'driver')?.fixLink
+      if (link !== 'amd-driver' && link !== 'nvidia-driver') {
+        throw new Error(t('Could not identify which driver needs an update. Recheck PC Setup.'))
+      }
+      await invoke<void>('open_link', { name: link })
     } else if (id === 'cachedrive') {
       const before = config.paths.cacheDir
       await pickPath('cacheDir')
@@ -4629,17 +5127,32 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'apply-best-preset':
       applyBestPreset()
       break
+    case 'enable-dlss-fg':
+      applyBestPreset(true)
+      break
     case 'install-dlss-fg': {
+      if (!canInstallDlssFg()) {
+        setNotice(nvidiaLockedMessage(), true)
+        break
+      }
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
-      await installRuntimeIds(toInstall)
-      if (isNvidiaGpu()) {
+      const larpExe = config.paths.larpExe
+      if ((await installRuntimeIds(toInstall)) && checkRuntimeTarget(larpExe) && isNvidiaGpu()) {
         applyBestPreset()
       }
       break
     }
     case 'reload-settings':
       await refreshSettings(true)
+      break
+    case 'clear-nvidia-settings':
+      await clearNvidiaOnlySettings()
+      break
+    case 'launch-anyway-nvidia':
+      launchAnywayWithNvidiaSettings = true
+      setNotice()
+      await launchProcess(blockedLaunchKind)
       break
     case 'reload-bindings':
       capturingBind = null
@@ -5120,7 +5633,9 @@ function wireEvents(): void {
         const kind = button.dataset.revertKind
         const key = button.dataset.revertKey
         if (kind === 'setting') {
-          saveTitleSetting(key, 'default')
+          const value = !canUseNvidiaOnlySettings() && (key === 'reflex' || key === 'ray_reconstruction')
+            ? 'off' : 'default'
+          saveTitleSetting(key, value)
           refreshSettingsViewPreservingFocus()
         } else if (key === 'mfgUnlocker') {
           await changePath('mfgUnlocker', '')
@@ -5149,7 +5664,12 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.launcherLanguage) {
+    if (target.dataset.nvidiaDangerEnable !== undefined) {
+      dangerousNvidiaSettingsEnabled =
+        canOfferNvidiaOptIn() && gpuDetectionComplete && (target as HTMLInputElement).checked
+      drawSettingsTabContent()
+      updateQuickGraphics()
+    } else if (target.dataset.launcherLanguage) {
       const nextLang = setLanguage(target.value) as Language
       config.language = nextLang
       syncShellTranslations()
@@ -5429,6 +5949,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
+    if (!starting && Date.now() - hardwareDetectedAt >= FOCUS_REFRESH_MIN_MS) void refreshHardware(true)
   })
 
   window.setInterval(() => {
@@ -5771,20 +6292,7 @@ async function main(): Promise<void> {
   if (!setupSeen) selectTab('Setup')
   else void refreshSetup()
 
-  void invoke<Hardware>('hardware_info')
-    .then(result => {
-      hardware = result
-      dropNvidiaOnlySettings()
-      if (tab === 'Play') {
-        updateFactsBar()
-        updateQuickGraphics()
-      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
-        drawSettingsTabContent()
-      }
-      const meta = el('topbar-meta')
-      if (meta && tab === 'Play') meta.textContent = getTopbarSubtitle()
-    })
-    .catch(error => setNotice(error, true))
+  void refreshHardware()
 }
 
 void main().catch(error => setNotice(error, true))
