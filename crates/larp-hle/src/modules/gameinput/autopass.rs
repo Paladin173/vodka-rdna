@@ -1,24 +1,15 @@
 //! Experimental startup confirmation. Low draw counts are a
-//! heuristic, not proof of a particular game screen. Enabled by default;
-//! `LARP_AUTO_PASS=0` disables it. Any manual input cancels it.
+//! heuristic, not proof of a particular game screen. Opt in with
+//! `LARP_AUTO_PASS=1`; any manual input cancels it.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 static ENABLED: LazyLock<bool> =
-    LazyLock::new(|| enabled_from_env(std::env::var("LARP_AUTO_PASS").ok().as_deref()));
+    LazyLock::new(|| std::env::var("LARP_AUTO_PASS").is_ok_and(|v| v.trim() == "1"));
 static STATE: LazyLock<Mutex<AutoPass>> =
     LazyLock::new(|| Mutex::new(AutoPass::new(true, Instant::now())));
-
-fn enabled_from_env(value: Option<&str>) -> bool {
-    value.is_none_or(|value| {
-        !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "off" | "false" | "no"
-        )
-    })
-}
 
 pub(super) fn configured() -> bool {
     *ENABLED
@@ -152,16 +143,6 @@ pub(super) fn game_focused() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn defaults_on_and_explicit_false_values_disable() {
-        assert!(enabled_from_env(None));
-        assert!(enabled_from_env(Some("1")));
-        assert!(!enabled_from_env(Some("0")));
-        assert!(!enabled_from_env(Some("off")));
-        assert!(!enabled_from_env(Some("false")));
-        assert!(!enabled_from_env(Some(" no ")));
-    }
-
     #[test]
     fn retries_only_while_low_draw_screen_remains() {
         let t = Instant::now();
