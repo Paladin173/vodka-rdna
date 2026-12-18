@@ -14675,6 +14675,10 @@ struct Meter {
     show_window_stats: bool,
     window_stats_metrics: crate::window_stats::MetricSelection,
     window_stats: Option<crate::window_stats::Worker>,
+    /// Whether the window gets VODKA's icon (`LARP_WINDOW_ICON=0` keeps the game's own).
+    window_icon: bool,
+    /// The adapter's performance-counter LUID and dedicated memory, read once.
+    adapter_info: Option<(Option<String>, u64)>,
     plots: Plots,
 }
 
@@ -14706,6 +14710,10 @@ impl Meter {
             show_window_stats,
             window_stats_metrics,
             window_stats,
+            window_icon: std::env::var("LARP_WINDOW_ICON").map_or(true, |value| {
+                !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
+            }),
+            adapter_info: None,
             plots: Plots::new(),
         }
     }
@@ -15106,21 +15114,22 @@ impl Meter {
         let Some(caption) = &self.caption else { return };
         let readings = if self.show_window_stats {
             let metrics = self.window_stats_metrics;
-            let adapter_luid = if metrics.gpu {
-                host.adapter.as_ref().and_then(|adapter| {
+            let (luid, adapter_memory) = self.adapter_info.get_or_insert_with(|| {
+                let luid = host.adapter.as_ref().and_then(|adapter| {
                     // SAFETY: querying the live adapter descriptor.
                     let desc = unsafe { adapter.GetDesc1().ok()? };
                     Some(format!(
                         "luid_0x{:08x}_0x{:08x}",
                         desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart
                     ))
-                })
-            } else {
-                None
-            };
+                });
+                (luid, host.adapter_memory())
+            });
+            let adapter_luid = if metrics.gpu { luid.clone() } else { None };
+            let adapter_memory = *adapter_memory;
             let vram = metrics
                 .vram
-                .then(|| host.video_memory_groups().map(|memory| (memory[0][1], host.adapter_memory())))
+                .then(|| host.video_memory_groups().map(|memory| (memory[0][1], adapter_memory)))
                 .flatten();
             let resolution = if metrics.resolution {
                 let mut client = RECT::default();
@@ -15157,9 +15166,9 @@ impl Meter {
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
         // presenting never waits; it takes the newest text when free.
-        static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
+        static PENDING: Mutex<Option<(usize, Vec<u16>, bool)>> = Mutex::new(None);
         static SETTER: std::sync::Once = std::sync::Once::new();
-        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
+        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text, self.window_icon));
         SETTER.call_once(|| {
             let _ = std::thread::Builder::new()
                 .name("larp-caption".into())
@@ -15169,9 +15178,9 @@ impl Meter {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
                         match next {
                             // SAFETY: a window handle and a NUL-terminated text.
-                            Some((hwnd, text)) => unsafe {
+                            Some((hwnd, text, icon)) => unsafe {
                                 let hwnd = HWND(hwnd as *mut _);
-                                if icon_window != Some(hwnd.0 as usize) {
+                                if icon && icon_window != Some(hwnd.0 as usize) {
                                     set_window_icon(hwnd);
                                     icon_window = Some(hwnd.0 as usize);
                                 }
