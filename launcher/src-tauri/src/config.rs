@@ -95,6 +95,7 @@ pub struct LaunchOptions {
     pub console: String,
     pub resolution: String,
     pub skip_intro: bool,
+    pub auto_pass: bool,
     pub stream_budget: Option<u64>,
     pub card_budget: Option<u64>,
     pub kept_mips_mb: Option<u64>,
@@ -141,6 +142,7 @@ impl Default for LaunchOptions {
             console: "series-s".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
+            auto_pass: true,
             stream_budget: None,
             card_budget: None,
             kept_mips_mb: None,
@@ -812,5 +814,15 @@ mod tests {
 
         config.launch.pipeline_workers = Some(33);
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn auto_pass_defaults_on_for_old_and_new_configs() {
+        let old: Config = serde_json::from_str(r#"{"launch":{"skipIntro":true}}"#).unwrap();
+        assert!(old.launch.auto_pass);
+        assert!(Config::default().launch.auto_pass);
+
+        let opted_out: Config = serde_json::from_str(r#"{"launch":{"autoPass":false}}"#).unwrap();
+        assert!(!opted_out.launch.auto_pass);
     }
 }

@@ -36,7 +36,7 @@
 4. **The first start**
    - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
    - The release's `play.ps1` and the launcher keep the shaders in `shader-replace` beside `vodka.exe`.
-   - Then the game window opens and compiles shaders and pipelines at the start screen. That took about 10 minutes on a Ryzen 7 9800X3D; expect up to 25. Press A (or Enter) at the start screen; the game goes on when the compiling is done.
+   - Then the game window opens and compiles shaders and pipelines at the start screen. That took about 10 minutes on a Ryzen 7 9800X3D; expect up to 25. The launcher normally confirms the startup player/account screens automatically; if it misses one, press A (or Enter). The game goes on when compiling is done.
    - If the game closes during this first start, run `play.ps1` again. What was compiled is kept, and later starts take under a minute.
 
 **Options** of `play.ps1`:
@@ -284,7 +284,9 @@ If the list or settings are missing, play once to record them, then run **Prepar
 
 ## Experimental automatic startup confirmation
 
-Set `LARP_AUTO_PASS=1` in the launcher's Custom Environment Variables to try virtual controller confirmations during startup, including when the game is not focused. It waits for two seconds averaging 5–20 draws per frame and retries at most ten times while that range persists. Manual game input, a changed draw count after a press, a high-draw scene, or five minutes stops it. This is a heuristic, not a reliable account-screen detector: it can press on another low-draw startup screen or miss the picker. Leave it unset to disable it.
+The launcher enables **Confirm Startup Player & Account** by default in **Settings → Game & Paths**. It sends virtual controller confirmations during startup, including when the game is not focused. It waits for two seconds averaging 5–20 draws per frame and retries at most ten times while that range persists. Manual game input, a changed draw count after a press, a high-draw scene, or five minutes stops it. This is a heuristic, not a reliable account-screen detector: it can press on another low-draw startup screen or miss the picker. Turning the option off takes effect the next time the game starts (restart an already-running game to apply it).
+
+Direct command-line launches also enable the heuristic unless `LARP_AUTO_PASS` is set to `0`, `off`, `false`, or `no`. In the launcher, an explicit `LARP_AUTO_PASS` entry in **Settings → Advanced → Custom Environment Variables** overrides the checkbox for that launch. Remove the custom variable to use the checkbox again.
 
 ## Diagnosing long frames
 

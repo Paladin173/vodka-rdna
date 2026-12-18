@@ -349,6 +349,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_SKIP_INTRO",
+    "LARP_AUTO_PASS",
     "LARP_NO_MODS",
     "LARP_SCRIPT_HOOKS",
 ];
@@ -598,6 +599,7 @@ fn prepare_command(
 
     child
         .env("LARP_RT", "hardware")
+        .env("LARP_AUTO_PASS", if launch.auto_pass { "1" } else { "0" })
         .env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
@@ -978,7 +980,7 @@ impl Runner {
                 "==================== SESSION START (unix={unix_now}) ====================\n\
                  launcher: {} (build {})\n\
                  hardware: gpu={} (VRAM {}) | cores={} | cpu={} ({}, {}P+{}E, compute {:.1}, {}) | os={}\n\
-                 options: console={} res={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
+                 options: console={} res={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} auto_pass={} mfg={}",
                 env!("CARGO_PKG_VERSION"),
                 env!("VODKA_BUILD_ID"),
                 hw.gpu.as_deref().unwrap_or("unknown"),
@@ -998,6 +1000,7 @@ impl Runner {
                 config.launch.lazy_pipelines,
                 config.launch.subrender_workers,
                 config.launch.weather_fix,
+                config.launch.auto_pass,
                 config.launch.use_mfg_unlocker,
             ));
             output.note(format!(
@@ -2293,6 +2296,54 @@ mod tests {
         assert!(!config.paths.bindings.exists());
         let play = prepare_command(&config, &root, Kind::Play, None).unwrap();
         assert_eq!(envs(&prepare), envs(&play), "custom bindings environments differ");
+    }
+
+    #[test]
+    fn auto_pass_setting_is_explicit_and_custom_env_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bin");
+        let game = dir.path().join("game");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::write(root.join("shader-replace").join("dummy.dxil"), b"dxil").unwrap();
+        config::write_test_title(&game, b"");
+        let mut config = Config::initial(dir.path());
+        config.paths.game_dir = game;
+        config.paths.larp_exe = root.join("vodka.exe");
+
+        let enabled = prepare_command(&config, &root, Kind::Play, None).unwrap();
+        assert_eq!(
+            enabled
+                .get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("LARP_AUTO_PASS"))
+                .and_then(|(_, value)| value)
+                .unwrap(),
+            "1"
+        );
+
+        config.launch.auto_pass = false;
+        let disabled = prepare_command(&config, &root, Kind::Play, None).unwrap();
+        assert_eq!(
+            disabled
+                .get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("LARP_AUTO_PASS"))
+                .and_then(|(_, value)| value)
+                .unwrap(),
+            "0"
+        );
+
+        config
+            .launch
+            .custom_env
+            .insert("LARP_AUTO_PASS".into(), "1".into());
+        let overridden = prepare_command(&config, &root, Kind::Play, None).unwrap();
+        assert_eq!(
+            overridden
+                .get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new("LARP_AUTO_PASS"))
+                .and_then(|(_, value)| value)
+                .unwrap(),
+            "1"
+        );
     }
 
     #[test]
