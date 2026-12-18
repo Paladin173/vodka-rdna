@@ -180,10 +180,9 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
 /// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
-fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
-    let is_nvidia = crate::hardware::detect()
-        .gpu
-        .is_some_and(|gpu| gpu.to_ascii_lowercase().contains("nvidia"));
+fn ensure_nvprofile(exe: &Path, root: &Path, game_vendor_id: Option<u32>, output: &mut Output) {
+    // The vendor was detected once for this launch; detecting again would run DXGI and reg.exe twice more.
+    let is_nvidia = game_vendor_id == Some(0x10de);
     if !is_nvidia || !exe.is_file() {
         return;
     }
@@ -210,15 +209,15 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
 }
 
 /// Whether Intel's XeSS frame generation is the generator for this launch:
-/// asked for by name, or the generator left on Auto where there is no DLSS
-/// frame generation (no Streamline, or not an NVIDIA card) and Intel's frame
-/// generation and latency libraries are in `xess_dir`. FSR's frame generation trails the shadow and
+/// asked for by name, or the generator left on Auto where DLSS is not
+/// preferred and Intel's frame generation and latency
+/// libraries are in `xess_dir`. FSR's frame generation trails the shadow and
 /// rear of a driven vehicle where XeSS's does not.
-fn xess_generates(generator: Option<&str>, dlss_can_generate: bool, xess_dir: &Path) -> bool {
+fn xess_generates(generator: Option<&str>, prefer_dlss: bool, xess_dir: &Path) -> bool {
     match generator {
         Some("xess") => true,
         None | Some("default") | Some("") => {
-            !dlss_can_generate && xess_dir.join("libxess_fg.dll").is_file() && xess_dir.join("libxell.dll").is_file()
+            !prefer_dlss && xess_dir.join("libxess_fg.dll").is_file() && xess_dir.join("libxell.dll").is_file()
         }
         _ => false,
     }
@@ -365,7 +364,12 @@ fn is_managed_larp_env(upper_name: &str) -> bool {
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
 
-fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
+fn prepare_command(
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    game_vendor_id: Option<u32>,
+) -> Result<Command> {
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
@@ -526,14 +530,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
-    // Auto: XeSS where its files are and DLSS frame generation cannot run (no Streamline, or not an
-    // NVIDIA card), as `larp_gpu::dlssfg` picks it.
-    let hardware = crate::hardware::detect();
-    let nvidia = hardware.vendor_id == Some(0x10de)
-        || hardware.gpu.as_deref().is_some_and(|gpu| gpu.to_ascii_lowercase().contains("nvidia"));
+    // When the game adapter is unknown, keep the original file-based Auto choice.
+    let prefer_dlss = matches!(game_vendor_id, None | Some(0x10de)) && streamline_dir.is_some();
     let xess_fg_mult = if xess_generates(
         saved_settings.get("frame_generator").map(String::as_str),
-        streamline_dir.is_some() && nvidia,
+        prefer_dlss,
         &xess_dir,
     ) {
         match saved_settings.get("frame_generation").map(String::as_str) {
@@ -865,9 +866,13 @@ impl Runner {
         let mut active = self.active.lock().unwrap();
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
+        let mut game_vendor_id = None;
         if matches!(kind, Kind::Play | Kind::Shaders) {
-            let hw = crate::hardware::detect();
-            if hw.vendor_id == Some(0x1002) && !hw.amd_driver_ok {
+            let game_exe =
+                crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
+            let hw = crate::hardware::detect_for_game(&game_exe);
+            game_vendor_id = hw.game_vendor_id;
+            if hw.amd_driver_blocked() {
                 let detected = hw
                     .amd_driver
                     .as_deref()
@@ -894,7 +899,7 @@ impl Runner {
             }
         }
         let root = runtime_dir(&config.paths.larp_exe)?;
-        let mut first = prepare_command(&config, &root, kind)?;
+        let mut first = prepare_command(&config, &root, kind, game_vendor_id)?;
         let safe_marker = base.join(SAFE_START_MARKER);
         let safe_start = kind == Kind::Play && take_safe_start(&safe_marker);
         if safe_start {
@@ -999,7 +1004,7 @@ impl Runner {
             if safe_start {
                 output.note("Safe start runs once with frame generation and Anti-Lag off. GPU crash diagnostics use automatic breadcrumbs and page faults unless overridden. Your saved settings are unchanged.");
             }
-            let result = runner.run(first, &config, &root, &mut output);
+            let result = runner.run(first, &config, &root, game_vendor_id, &mut output);
             let mut safe_next = false;
             if !runner.active.lock().unwrap().cancelled {
                 if let Ok(report) = &result {
@@ -1088,6 +1093,7 @@ impl Runner {
         mut first: Command,
         config: &Config,
         root: &Path,
+        game_vendor_id: Option<u32>,
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
@@ -1096,9 +1102,9 @@ impl Runner {
                 sync_latest_og_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
-                ensure_nvprofile(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root, output);
+                ensure_nvprofile(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root, game_vendor_id, output);
                 if first_start_prepare(root, &config.paths.cache_dir) {
-                    self.prepare_before_play(config, root, output)?;
+                    self.prepare_before_play(config, root, game_vendor_id, output)?;
                 }
             }
             Kind::Shaders => {
@@ -1124,7 +1130,7 @@ impl Runner {
         {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
             if run_nvprofile_elevated(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root) {
-                let mut recheck = prepare_command(config, root, kind)?;
+                let mut recheck = prepare_command(config, root, kind, game_vendor_id)?;
                 recheck.arg("nvprofile");
                 return self.execute(recheck, output, false);
             }
@@ -1138,7 +1144,7 @@ impl Runner {
             output.status.total = None;
             output.message("Translating shaders in compatibility mode");
             output.note("This LARP build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.");
-            let mut fallback = prepare_command(config, root, kind)?;
+            let mut fallback = prepare_command(config, root, kind, game_vendor_id)?;
             fallback
                 .arg("translate")
                 .arg(&config.paths.game_dir)
@@ -1155,11 +1161,11 @@ impl Runner {
 
     /// A failed first preparation leaves the game to compile on demand.
     /// Cancellation still stops Play.
-    fn prepare_before_play(&self, config: &Config, root: &Path, output: &mut Output) -> Result<()> {
+    fn prepare_before_play(&self, config: &Config, root: &Path, game_vendor_id: Option<u32>, output: &mut Output) -> Result<()> {
         output.note("First start: preparing shaders from your game files (once; later starts skip this)");
         output.status.kind = Kind::Shaders;
         output.message("First start: preparing shaders");
-        let mut prepare = prepare_command(config, root, Kind::Shaders)?;
+        let mut prepare = prepare_command(config, root, Kind::Shaders, game_vendor_id)?;
         prepare
             .arg("prepare-shaders")
             .arg(&config.paths.game_dir)
@@ -1568,7 +1574,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_generator_is_xess_where_its_files_are_and_dlss_cannot_generate() {
+    fn auto_generator_is_xess_when_its_files_are_present_and_dlss_is_not_preferred() {
         let dir = std::env::temp_dir().join(format!("larp-xess-auto-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1578,10 +1584,48 @@ mod tests {
         fs::write(dir.join("libxell.dll"), b"").unwrap();
         assert!(xess_generates(None, false, &dir));
         assert!(xess_generates(Some("default"), false, &dir));
-        assert!(!xess_generates(None, true, &dir), "DLSS frame generation can run: DLSS");
+        assert!(!xess_generates(None, true, &dir), "DLSS preferred on NVIDIA");
         assert!(!xess_generates(Some("fsr"), false, &dir));
         assert!(!xess_generates(Some("dlss"), false, &dir));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn play_auto_uses_xess_on_non_nvidia_with_streamline_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let game = root.join("game");
+        config::write_test_title(&game, b"exe");
+        fs::create_dir(root.join("streamline")).unwrap();
+        fs::write(root.join("streamline").join("sl.interposer.dll"), b"marker").unwrap();
+        fs::create_dir(root.join("xess")).unwrap();
+        for file in ["libxess_fg.dll", "libxell.dll"] {
+            fs::write(root.join("xess").join(file), b"marker").unwrap();
+        }
+        let config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: root.join("data"),
+                cache_dir: root.join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let settings = Values::from([("frame_generation".to_owned(), "2x".to_owned())]);
+        settings::save(&config.paths.data_dir, &settings).unwrap();
+        for (vendor, xess_expected) in [
+            (Some(0x1002), true),
+            (Some(0x8086), true),
+            (Some(0x10de), false),
+            (None, false),
+        ] {
+            let child = prepare_command(&config, root, Kind::Play, vendor).unwrap();
+            let uses_xess = child.get_envs().any(|(key, value)| {
+                key == "LARP_XESS_FG" && value == Some(std::ffi::OsStr::new("2"))
+            });
+            assert_eq!(uses_xess, xess_expected, "GPU vendor {vendor:?}");
+        }
     }
 
     #[test]
@@ -1767,14 +1811,14 @@ mod tests {
 
         fs::create_dir_all(root.join("shader-replace")).unwrap();
 
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, None).unwrap();
         assert!(child.get_envs().all(|(key, value)| {
             !key.to_string_lossy().starts_with("LARP_DLSS_INT8") || value.is_none()
         }));
 
         config.launch.dlss_int8 = "m-int8".into();
         fs::create_dir_all(root.join("shader-replace")).unwrap();
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_DLSS_INT8")],
@@ -1907,7 +1951,7 @@ mod tests {
         launch.dstorage_cache_gb = Some(4);
         launch.pipeline_workers = Some(12);
         fs::create_dir_all(root.join("shader-replace")).unwrap();
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let set: Vec<String> = child
             .get_envs()
             .filter(|(_, value)| value.is_some())
@@ -2011,7 +2055,7 @@ mod tests {
             .custom_env
             .insert("LARP_PERF_OVERLAY".into(), "1".into());
 
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let envs: std::collections::HashMap<_, _> = child
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
@@ -2038,9 +2082,9 @@ mod tests {
         config.launch.lazy_pipelines = true;
         config.launch.custom_env.insert("LARP_DEPTH_OF_FIELD".into(), "0".into());
 
-        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        let prepare = prepare_command(&config, &root, Kind::Shaders, None).unwrap();
         assert!(!config.paths.game_dir.join("bindings.ini").exists());
-        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        let play = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let envs = |command: &Command| {
             command
                 .get_envs()
@@ -2052,9 +2096,9 @@ mod tests {
         assert_eq!(prepare, play, "preparation and gameplay environments differ");
 
         config.paths.bindings = dir.path().join("custom-bindings.ini");
-        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        let prepare = prepare_command(&config, &root, Kind::Shaders, None).unwrap();
         assert!(!config.paths.bindings.exists());
-        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        let play = prepare_command(&config, &root, Kind::Play, None).unwrap();
         assert_eq!(envs(&prepare), envs(&play), "custom bindings environments differ");
     }
 
@@ -2074,7 +2118,7 @@ mod tests {
         config.paths.game_dir = game;
         config.paths.larp_exe = exe;
 
-        let normal = prepare_command(&config, &root, Kind::Play).unwrap();
+        let normal = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let normal_envs: std::collections::HashMap<_, _> = normal
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
@@ -2086,7 +2130,7 @@ mod tests {
         assert!(!normal_envs.contains_key("LARP_D3D12_DEBUG"));
 
         config.launch.diagnostic_mode = true;
-        let diag = prepare_command(&config, &root, Kind::Play).unwrap();
+        let diag = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let diag_envs: std::collections::HashMap<_, _> = diag
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))

@@ -480,9 +480,6 @@ export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
   'fsr_version',
-  'dlssPreset',
-  'ray_reconstruction',
-  'dlssInt8',
   'upscaler_sharpening',
   'upscaler_sharpener',
   'neural_rendering',
@@ -490,9 +487,14 @@ export const upscalingTabFields: string[] = [
   'neural_reuse',
   'frame_generation',
   'frame_generator',
+  'anti_lag',
+]
+export const upscalingNvidiaFields: string[] = [
+  'dlssPreset',
+  'ray_reconstruction',
+  'dlssInt8',
   'useMfgUnlocker',
   'reflex',
-  'anti_lag',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
@@ -519,7 +521,8 @@ export const advancedEngineFields: string[] = [
   'sync_interval',
 ]
 
-export const advancedOverrideFields: string[] = ['diagnosticMode', 'mfgUnlocker', 'ultimateEdition', 'addOnPack']
+export const advancedOverrideFields: string[] = ['diagnosticMode', 'ultimateEdition', 'addOnPack']
+export const advancedNvidiaFields: string[] = ['mfgUnlocker']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
