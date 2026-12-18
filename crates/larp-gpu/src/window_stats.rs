@@ -182,6 +182,65 @@ fn format_memory(memory: Option<(u64, u64)>) -> String {
     )
 }
 
+type SampleRequest = (MetricSelection, Option<String>);
+
+pub(crate) struct Worker {
+    send: std::sync::mpsc::SyncSender<SampleRequest>,
+    latest: std::sync::Arc<std::sync::Mutex<Readings>>,
+    cached: Readings,
+    disconnected: bool,
+}
+
+impl Worker {
+    pub(crate) fn new() -> Option<Self> {
+        Self::start(|| {
+            let mut sampler = Sampler::new();
+            move |metrics, luid: Option<&str>| sampler.sample(metrics, luid, None, None)
+        })
+    }
+
+    fn start<F, S>(factory: F) -> Option<Self>
+    where
+        F: FnOnce() -> S + Send + 'static,
+        S: FnMut(MetricSelection, Option<&str>) -> Readings,
+    {
+        let (send, receive) = std::sync::mpsc::sync_channel::<SampleRequest>(1);
+        let latest = std::sync::Arc::new(std::sync::Mutex::new(Readings::default()));
+        let result = latest.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("larp-window-telemetry".into())
+            .spawn(move || {
+                let mut sample = factory();
+                while let Ok((metrics, luid)) = receive.recv() {
+                    let readings = sample(metrics, luid.as_deref());
+                    *result.lock().unwrap_or_else(|error| error.into_inner()) = readings;
+                }
+            })
+        {
+            tracing::warn!(%error, "Could not start window telemetry worker");
+            return None;
+        }
+        Some(Self { send, latest, cached: Readings::default(), disconnected: false })
+    }
+
+    pub(crate) fn sample(&mut self, metrics: MetricSelection, luid: Option<String>) -> Readings {
+        if self.disconnected {
+            return Readings::default();
+        }
+        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.send.try_send((metrics, luid)) {
+            tracing::warn!("Window telemetry worker stopped");
+            self.disconnected = true;
+            return Readings::default();
+        }
+        match self.latest.try_lock() {
+            Ok(latest) => self.cached = *latest,
+            Err(std::sync::TryLockError::Poisoned(error)) => self.cached = *error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        self.cached
+    }
+}
+
 pub(crate) struct Sampler {
     previous_cpu: Option<(u64, Instant)>,
     gpu_luid: Option<String>,
@@ -429,6 +488,40 @@ impl Drop for GpuCounter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_sampler_does_not_block_the_presenter() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut worker = Worker::start(move || {
+            let mut release = Some(release_rx);
+            move |_, _| {
+                if let Some(release) = release.take() {
+                    entered_tx.send(()).unwrap();
+                    release.recv().unwrap();
+                }
+                Readings { gpu_percent: Some(42.0), ..Readings::default() }
+            }
+        }).unwrap();
+        worker.sample(MetricSelection::default(), None);
+        entered_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+
+        let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+        let presenter = std::thread::spawn(move || {
+            let result = worker.sample(MetricSelection::default(), None);
+            returned_tx.send((result, worker)).unwrap();
+        });
+        let result = returned_rx.recv_timeout(std::time::Duration::from_secs(2));
+        release_tx.send(()).unwrap();
+        presenter.join().unwrap();
+        let (initial, mut worker) = result.unwrap();
+        assert_eq!(initial.gpu_percent, None);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while worker.sample(MetricSelection::default(), None).gpu_percent != Some(42.0) {
+            assert!(Instant::now() < deadline, "completed sample was not published");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn caption_contains_requested_stats_and_game_name() {

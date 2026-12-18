@@ -14674,13 +14674,21 @@ struct Meter {
     caption_override: Option<Vec<u16>>,
     show_window_stats: bool,
     window_stats_metrics: crate::window_stats::MetricSelection,
-    window_stats: crate::window_stats::Sampler,
+    window_stats: Option<crate::window_stats::Worker>,
     plots: Plots,
 }
 
 impl Meter {
     fn new() -> Self {
         let now = std::time::Instant::now();
+        let show_window_stats = std::env::var("LARP_WINDOW_STATS").map_or(true, |value| {
+            !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
+        });
+        let window_stats_metrics = crate::window_stats::MetricSelection::from_env();
+        let window_stats = (show_window_stats
+            && (window_stats_metrics.cpu || window_stats_metrics.ram || window_stats_metrics.gpu))
+            .then(crate::window_stats::Worker::new)
+            .flatten();
         Meter {
             since: now,
             frames: 0,
@@ -14695,11 +14703,9 @@ impl Meter {
                 .ok()
                 .filter(|title| !title.is_empty())
                 .map(|title| title.encode_utf16().collect()),
-            show_window_stats: std::env::var("LARP_WINDOW_STATS").map_or(true, |value| {
-                !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
-            }),
-            window_stats_metrics: crate::window_stats::MetricSelection::from_env(),
-            window_stats: crate::window_stats::Sampler::new(),
+            show_window_stats,
+            window_stats_metrics,
+            window_stats,
             plots: Plots::new(),
         }
     }
@@ -15114,7 +15120,7 @@ impl Meter {
             };
             let vram = metrics
                 .vram
-                .then(|| host.video_memory().map(|memory| (memory[1], host.adapter_memory())))
+                .then(|| host.video_memory_groups().map(|memory| (memory[0][1], host.adapter_memory())))
                 .flatten();
             let resolution = if metrics.resolution {
                 let mut client = RECT::default();
@@ -15125,8 +15131,13 @@ impl Meter {
             } else {
                 None
             };
-            self.window_stats
-                .sample(metrics, adapter_luid.as_deref(), vram, resolution)
+            let mut readings = self.window_stats.as_mut().map_or_else(
+                crate::window_stats::Readings::default,
+                |worker| worker.sample(metrics, adapter_luid),
+            );
+            readings.vram = vram;
+            readings.resolution = resolution;
+            readings
         } else {
             crate::window_stats::Readings::default()
         };
