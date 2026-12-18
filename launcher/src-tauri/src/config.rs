@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, DEFAULT, SETTINGS};
 
+const DEFAULT_WINDOW_TITLE: &str = "GTA-VODKA-RDNA";
+
 /// The title's manifest, beside its executable in every GDK game folder.
 pub const MANIFEST: &str = "MicrosoftGame.config";
 
@@ -112,6 +114,16 @@ pub struct LaunchOptions {
     pub auto_minimize: bool,
     pub game_language: String,
     pub overlay_language: String,
+    pub window_title: String,
+    pub show_window_stats: bool,
+    pub window_stats_cpu: bool,
+    pub window_stats_ram: bool,
+    pub window_stats_gpu: bool,
+    pub window_stats_vram: bool,
+    pub window_stats_fps: bool,
+    pub window_stats_frame_time: bool,
+    pub window_stats_draws: bool,
+    pub window_stats_resolution: bool,
     pub ultrawide: bool,
     pub allow_tearing: bool,
     pub vsync: bool,
@@ -158,6 +170,16 @@ impl Default for LaunchOptions {
             auto_minimize: true,
             game_language: "auto".into(),
             overlay_language: "auto".into(),
+            window_title: DEFAULT_WINDOW_TITLE.into(),
+            show_window_stats: true,
+            window_stats_cpu: true,
+            window_stats_ram: true,
+            window_stats_gpu: true,
+            window_stats_vram: true,
+            window_stats_fps: true,
+            window_stats_frame_time: true,
+            window_stats_draws: true,
+            window_stats_resolution: true,
             ultrawide: false,
             allow_tearing: true,
             vsync: false,
@@ -453,6 +475,11 @@ impl Config {
             "Choose a supported F10 menu language"
         );
         ensure!(
+            options.window_title.encode_utf16().count() <= 80
+                && !options.window_title.chars().any(char::is_control),
+            "Window title must be 80 characters or fewer and contain no control characters"
+        );
+        ensure!(
             options.mip_bias.is_none_or(f32::is_finite),
             "Mip bias must be a finite number"
         );
@@ -502,6 +529,9 @@ impl Config {
             "LARP_XESS_PATH",
             "LARP_STREAMLINE_DIR",
             "LARP_MNK_BINDINGS",
+            "LARP_WINDOW_TITLE",
+            "LARP_WINDOW_STATS",
+            "LARP_WINDOW_STATS_METRICS",
         ];
         let mut seen_upper = std::collections::HashSet::with_capacity(options.custom_env.len());
         for (key, value) in &options.custom_env {
@@ -700,6 +730,45 @@ mod tests {
     }
 
     #[test]
+    fn window_title_options_default_validate_and_round_trip() {
+        let mut config: Config =
+            serde_json::from_str(r#"{"launch": {"console": "series-x"}}"#).unwrap();
+        assert_eq!(config.launch.window_title, DEFAULT_WINDOW_TITLE);
+        assert!(config.launch.show_window_stats);
+        assert!(
+            config.launch.window_stats_cpu
+                && config.launch.window_stats_ram
+                && config.launch.window_stats_gpu
+                && config.launch.window_stats_vram
+                && config.launch.window_stats_fps
+                && config.launch.window_stats_frame_time
+                && config.launch.window_stats_draws
+                && config.launch.window_stats_resolution
+        );
+
+        config.launch.window_title = "GTA6-testing".into();
+        config.launch.show_window_stats = false;
+        config.launch.window_stats_cpu = false;
+        config.launch.window_stats_fps = false;
+        config.launch.window_stats_resolution = false;
+        config.validate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        config.save(dir.path()).unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.launch.window_title, "GTA6-testing");
+        assert!(!loaded.launch.show_window_stats);
+        assert!(!loaded.launch.window_stats_cpu);
+        assert!(loaded.launch.window_stats_ram);
+        assert!(!loaded.launch.window_stats_fps);
+        assert!(!loaded.launch.window_stats_resolution);
+
+        config.launch.window_title = "bad\ntitle".into();
+        assert!(config.validate().is_err());
+        config.launch.window_title = "x".repeat(81);
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
     fn migrates_legacy_rt_off_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -709,6 +778,22 @@ mod tests {
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
         assert_eq!(loaded.launch.rt, "hardware");
+    }
+
+    #[test]
+    fn preserves_custom_title_matching_previous_default() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch": {"windowTitle": "GTA VI"}}"#,
+        )
+        .unwrap();
+
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.launch.window_title, "GTA VI");
+
+        let saved = fs::read_to_string(dir.path().join("launcher-config.json")).unwrap();
+        assert!(saved.contains("GTA VI"));
     }
 
     #[test]
@@ -782,6 +867,13 @@ mod tests {
             .insert("LARP_GAME_DIR".into(), "D:\\other".into());
         assert!(config.validate().is_err());
         config.launch.custom_env.remove("LARP_GAME_DIR");
+
+        config
+            .launch
+            .custom_env
+            .insert("LARP_WINDOW_STATS_METRICS".into(), "fps".into());
+        assert!(config.validate().is_err());
+        config.launch.custom_env.remove("LARP_WINDOW_STATS_METRICS");
 
         config
             .launch

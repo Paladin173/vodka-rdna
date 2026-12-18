@@ -682,6 +682,76 @@ select:disabled {
   background: #ffffff;
 }
 
+.window-stats-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+
+.window-stats-metric-group {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg-elevated);
+}
+
+.window-stats-metric-heading {
+  margin: 0 0 5px;
+  color: var(--fg-subtle);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.window-stats-metric-option {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.window-stats-metric-option .switch {
+  width: 32px;
+  height: 18px;
+  flex: none;
+}
+
+.window-stats-metric-option .switch input,
+.window-stats-metric-option .switch-track {
+  width: 32px;
+  height: 18px;
+}
+
+.window-stats-metric-option .switch-track::after {
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+}
+
+.window-stats-metric-option .switch input:checked + .switch-track::after {
+  transform: translateX(14px);
+}
+
+@media (max-width: 900px) {
+  .window-stats-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .window-stats-metrics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .slider-input {
   height: 5px;
 }

@@ -14671,6 +14671,10 @@ struct Meter {
     intervals: Vec<u32>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
+    caption_override: Option<Vec<u16>>,
+    show_window_stats: bool,
+    window_stats_metrics: crate::window_stats::MetricSelection,
+    window_stats: crate::window_stats::Sampler,
     plots: Plots,
 }
 
@@ -14687,6 +14691,15 @@ impl Meter {
             presented: None,
             intervals: Vec::new(),
             caption: None,
+            caption_override: std::env::var("LARP_WINDOW_TITLE")
+                .ok()
+                .filter(|title| !title.is_empty())
+                .map(|title| title.encode_utf16().collect()),
+            show_window_stats: std::env::var("LARP_WINDOW_STATS").map_or(true, |value| {
+                !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")
+            }),
+            window_stats_metrics: crate::window_stats::MetricSelection::from_env(),
+            window_stats: crate::window_stats::Sampler::new(),
             plots: Plots::new(),
         }
     }
@@ -14725,7 +14738,7 @@ impl Meter {
     }
 
     /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
+    fn frame(&mut self, host: &Host, hwnd: HWND) {
         let now = std::time::Instant::now();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
         let drawn_now = crate::draw::drawn();
@@ -15074,16 +15087,61 @@ impl Meter {
             }
         }
         if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
+            self.caption = Some(if let Some(caption) = self.caption_override.take() {
+                caption
+            } else {
+                let mut buffer = vec![0u16; 512];
+                // SAFETY: a window handle and a buffer of that length.
+                let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
+                buffer.truncate(n.max(0) as usize);
+                buffer
+            });
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        let readings = if self.show_window_stats {
+            let metrics = self.window_stats_metrics;
+            let adapter_luid = if metrics.gpu {
+                host.adapter.as_ref().and_then(|adapter| {
+                    // SAFETY: querying the live adapter descriptor.
+                    let desc = unsafe { adapter.GetDesc1().ok()? };
+                    Some(format!(
+                        "luid_0x{:08x}_0x{:08x}",
+                        desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart
+                    ))
+                })
+            } else {
+                None
+            };
+            let vram = metrics
+                .vram
+                .then(|| host.video_memory().map(|memory| (memory[1], host.adapter_memory())))
+                .flatten();
+            let resolution = if metrics.resolution {
+                let mut client = RECT::default();
+                // SAFETY: the window handle is live and the output rectangle is writable.
+                unsafe { GetClientRect(hwnd, &mut client).ok() }
+                    .filter(|_| client.right > client.left && client.bottom > client.top)
+                    .map(|_| ((client.right - client.left) as u32, (client.bottom - client.top) as u32))
+            } else {
+                None
+            };
+            self.window_stats
+                .sample(metrics, adapter_luid.as_deref(), vram, resolution)
+        } else {
+            crate::window_stats::Readings::default()
+        };
+        let text = crate::window_stats::format_title(
+            &String::from_utf16_lossy(caption),
+            self.show_window_stats,
+            self.window_stats_metrics,
+            crate::window_stats::FrameStats {
+                fps,
+                frame_ms: ms,
+                draws,
+                readings,
+            },
+        );
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -15095,18 +15153,92 @@ impl Meter {
             let _ = std::thread::Builder::new()
                 .name("larp-caption".into())
                 .spawn(|| {
+                    let mut icon_window = None;
                     loop {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
                         match next {
                             // SAFETY: a window handle and a NUL-terminated text.
                             Some((hwnd, text)) => unsafe {
-                                let _ = SetWindowTextW(HWND(hwnd as *mut _), PCWSTR(text.as_ptr()));
+                                let hwnd = HWND(hwnd as *mut _);
+                                if icon_window != Some(hwnd.0 as usize) {
+                                    set_window_icon(hwnd);
+                                    icon_window = Some(hwnd.0 as usize);
+                                }
+                                let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
                             },
                             None => std::thread::sleep(std::time::Duration::from_millis(100)),
                         }
                     }
                 });
         });
+    }
+}
+
+fn set_window_icon(hwnd: HWND) {
+    // Keep both sizes for the lifetime of the process; windows retain the handles.
+    static ICONS: OnceLock<windows::core::Result<(usize, usize)>> = OnceLock::new();
+    unsafe {
+        let icons = ICONS.get_or_init(|| {
+            let module = GetModuleHandleW(None)?;
+            let resource = PCWSTR(1usize as *const u16);
+            let load = |width, height| {
+                LoadImageW(
+                    Some(module.into()),
+                    resource,
+                    IMAGE_ICON,
+                    GetSystemMetrics(width),
+                    GetSystemMetrics(height),
+                    IMAGE_FLAGS(0),
+                )
+            };
+            let small = load(SM_CXSMICON, SM_CYSMICON)?;
+            let big = match load(SM_CXICON, SM_CYICON) {
+                Ok(big) => big,
+                Err(error) => {
+                    let _ = DestroyIcon(HICON(small.0));
+                    return Err(error);
+                }
+            };
+            Ok((small.0 as usize, big.0 as usize))
+        });
+        match icons {
+            Ok((small, big)) => apply_window_icons(hwnd, *small, *big),
+            Err(error) => tracing::warn!(%error, "Could not set the game window icon"),
+        }
+    }
+}
+
+fn apply_window_icons(hwnd: HWND, small: usize, big: usize) {
+    // SAFETY: the window is live and both icons outlive it.
+    unsafe {
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small as isize)));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big as isize)));
+    }
+}
+
+#[cfg(test)]
+mod window_icon_tests {
+    use super::*;
+
+    #[test]
+    fn sets_both_window_icon_sizes() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("icon test"), WINDOW_STYLE(0),
+                0, 0, 1, 1, None, None, None, None,
+            ).unwrap();
+            let icon = LoadIconW(None, IDI_APPLICATION).unwrap();
+            apply_window_icons(hwnd, icon.0 as usize, icon.0 as usize);
+            assert_eq!(
+                SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_SMALL as usize)), None).0,
+                icon.0 as isize
+            );
+            assert_eq!(
+                SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_BIG as usize)), None).0,
+                icon.0 as isize
+            );
+            DestroyWindow(hwnd).unwrap();
+        }
     }
 }
 
@@ -15243,7 +15375,8 @@ impl Host {
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, p.flip_queue.as_ref());
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
-            p.meter.frame(p.hwnd);
+            let hwnd = p.hwnd;
+            p.meter.frame(self, hwnd);
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -15407,7 +15540,8 @@ impl Host {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
-            p.meter.frame(p.hwnd);
+            let hwnd = p.hwnd;
+            p.meter.frame(self, hwnd);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]

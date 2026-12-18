@@ -52,6 +52,16 @@ export interface LaunchOptions {
   autoMinimize: boolean
   gameLanguage: string
   overlayLanguage: string
+  windowTitle: string
+  showWindowStats: boolean
+  windowStatsCpu: boolean
+  windowStatsRam: boolean
+  windowStatsGpu: boolean
+  windowStatsVram: boolean
+  windowStatsFps: boolean
+  windowStatsFrameTime: boolean
+  windowStatsDraws: boolean
+  windowStatsResolution: boolean
   ultrawide: boolean
   allowTearing: boolean
   vsync: boolean

@@ -95,6 +95,56 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Console', label: 'Console', icon: icons.console },
 ]
 
+type WindowStatsMetricKey =
+  | 'windowStatsCpu'
+  | 'windowStatsRam'
+  | 'windowStatsGpu'
+  | 'windowStatsVram'
+  | 'windowStatsFps'
+  | 'windowStatsFrameTime'
+  | 'windowStatsDraws'
+  | 'windowStatsResolution'
+
+const WINDOW_STATS_GROUPS: {
+  title: string
+  metrics: { key: WindowStatsMetricKey; label: string }[]
+}[] = [
+  {
+    title: 'CPU',
+    metrics: [
+      { key: 'windowStatsCpu', label: 'CPU Usage' },
+      { key: 'windowStatsRam', label: 'RAM Usage' },
+    ],
+  },
+  {
+    title: 'GPU',
+    metrics: [
+      { key: 'windowStatsGpu', label: 'GPU Usage' },
+      { key: 'windowStatsVram', label: 'VRAM Usage' },
+    ],
+  },
+  {
+    title: 'Render',
+    metrics: [
+      { key: 'windowStatsFps', label: 'FPS' },
+      { key: 'windowStatsFrameTime', label: 'Frame Time / Lag' },
+      { key: 'windowStatsDraws', label: 'Draw Calls / Frame' },
+      { key: 'windowStatsResolution', label: 'Resolution' },
+    ],
+  },
+]
+
+const WINDOW_STATS_METRIC_LABELS: Partial<Record<keyof LaunchOptions, string>> = {
+  windowStatsCpu: 'CPU Usage',
+  windowStatsRam: 'RAM Usage',
+  windowStatsGpu: 'GPU Usage',
+  windowStatsVram: 'VRAM Usage',
+  windowStatsFps: 'FPS',
+  windowStatsFrameTime: 'Frame Time / Lag',
+  windowStatsDraws: 'Draw Calls / Frame',
+  windowStatsResolution: 'Resolution',
+}
+
 const TITLE_CASE: Values = {
   default: 'Auto',
   borderless: 'Borderless',
@@ -2692,6 +2742,59 @@ function drawSettingsTabContent(): void {
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
       </div>
       <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('Window Title & Stats'))}</h3>
+        <div class="flat-rows">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <label class="setting-label" for="option-windowTitle">${esc(t('Game Window Title'))}</label>
+              </div>
+              <p class="setting-desc">${esc(t('Text shown in the game window title bar. Leave blank to use the game’s own title. Changes apply on next launch.'))}</p>
+            </div>
+            <div class="setting-control-cell wide">
+              <input id="option-windowTitle" class="input" type="text" maxlength="80"
+                data-option="windowTitle" value="${esc(config.launch.windowTitle)}" spellcheck="false" autocomplete="off">
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <label class="setting-label" for="option-showWindowStats">${esc(t('Show Performance Stats in Title Bar'))}</label>
+              </div>
+              <p class="setting-desc">${esc(t('Shows the selected performance metrics in the game window title bar. Configure each metric below. Changes apply on next launch.'))}</p>
+            </div>
+            <div class="setting-control-cell">
+              <label class="switch">
+                <input id="option-showWindowStats" type="checkbox" data-option="showWindowStats"${config.launch.showWindowStats ? ' checked' : ''}>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="window-stats-metrics-grid">
+            ${WINDOW_STATS_GROUPS.map(
+              group => `
+                <section class="window-stats-metric-group" role="group" aria-labelledby="window-stats-${group.title.toLowerCase()}">
+                  <h4 id="window-stats-${group.title.toLowerCase()}" class="window-stats-metric-heading">${esc(t(group.title))}</h4>
+                  ${group.metrics
+                    .map(
+                      metric => `
+                        <label class="window-stats-metric-option">
+                          <span>${esc(t(metric.label))}</span>
+                          <span class="switch">
+                            <input id="option-${metric.key}" type="checkbox" data-option="${metric.key}"${config.launch[metric.key] ? ' checked' : ''}>
+                            <span class="switch-track"></span>
+                          </span>
+                        </label>
+                      `,
+                    )
+                    .join('')}
+                </section>
+              `,
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Shader Compilation'))}</h3>
         <div class="flat-rows">
           ${shaderCompileFields.map(renderFieldByKey).join('')}
@@ -4159,7 +4262,14 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   Object.assign(config.launch, { [key]: value })
   if (key === 'console') dropNativeOnSeriesS()
   const field = launchFields.find(f => f.key === key)
-  const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
+  const label =
+    key === 'resolution'
+      ? 'Resolution'
+      : key === 'windowTitle'
+        ? 'Game Window Title'
+        : key === 'showWindowStats'
+          ? 'Show Performance Stats in Title Bar'
+          : WINDOW_STATS_METRIC_LABELS[key] ?? field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()
