@@ -2,6 +2,7 @@
   "name": "larp-launcher",
   "version": "1.4.2-pre.3",
   "private": true,
+  "packageManager": "pnpm@10.34.10",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",

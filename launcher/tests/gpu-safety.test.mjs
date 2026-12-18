@@ -139,7 +139,7 @@ test('mixed-vendor AMD hardware keeps the driver gate when the game GPU is unkno
   assert.equal(isBlocked(), false)
 })
 
-test('an assumed NVIDIA game GPU still keeps the AMD driver gate', () => {
+test('an assumed NVIDIA game GPU is not held back by an old AMD iGPU driver', () => {
   const globals = {
     hardware: {
       gameVendorId: 0x10de,
@@ -150,10 +150,10 @@ test('an assumed NVIDIA game GPU still keeps the AMD driver gate', () => {
     },
   }
   const isBlocked = launcherFunction('isDriverBlocked', globals)
-  assert.equal(isBlocked(), true)
-  globals.hardware.gameGpuAssumed = false
   assert.equal(isBlocked(), false)
-  globals.hardware.gameGpuAssumed = true
+  // An assumed or explicit AMD game GPU keeps the gate.
+  globals.hardware.gameVendorId = 0x1002
+  assert.equal(isBlocked(), true)
   globals.hardware.amdDriverOk = true
   assert.equal(isBlocked(), false)
 })

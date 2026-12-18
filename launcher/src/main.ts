@@ -592,9 +592,7 @@ function isDriverBlocked(): boolean {
   const amdAdapterPresent =
     hardware.amdAdapterPresent || (gameVendorId == null && hardware.vendorId === 0x1002)
   const gameUsesAmd = gameVendorId === 0x1002
-  // An assumed vendor does not prove the game avoids an installed AMD adapter.
-  const unverified = gameVendorId == null || hardware.gameGpuAssumed === true
-  return (gameUsesAmd || (unverified && amdAdapterPresent)) && !hardware.amdDriverOk
+  return (gameUsesAmd || (gameVendorId == null && amdAdapterPresent)) && !hardware.amdDriverOk
 }
 
 function maxUnlockedRank(): number {

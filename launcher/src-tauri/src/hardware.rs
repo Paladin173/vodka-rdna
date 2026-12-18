@@ -35,7 +35,6 @@ impl Hardware {
     pub fn amd_driver_blocked(&self) -> bool {
         should_block_amd_driver(
             self.game_vendor_id,
-            self.game_gpu_assumed,
             self.vendor_id,
             self.amd_adapter_present,
             self.amd_driver_ok,
@@ -263,18 +262,18 @@ fn resolve_game_vendor_or_assume(
     }
 }
 
-/// An assumed vendor is not proof the game avoids the AMD adapter, so the driver gate still
-/// applies whenever an AMD adapter is present.
+/// Whether the AMD driver gate applies. It follows the GPU the game is expected to use: AMD
+/// (explicit, common or assumed high-performance vendor), or an unresolved vendor with an AMD
+/// adapter present. An RTX + Radeon-iGPU laptop is not held back by the iGPU's driver.
 #[cfg(any(windows, test))]
 fn should_block_amd_driver(
     game_vendor_id: Option<u32>,
-    game_gpu_assumed: bool,
     primary_vendor_id: Option<u32>,
     amd_adapter_present: bool,
     amd_driver_ok: bool,
 ) -> bool {
     let may_use_amd = game_vendor_id == Some(0x1002)
-        || ((game_vendor_id.is_none() || game_gpu_assumed)
+        || (game_vendor_id.is_none()
             && (amd_adapter_present || primary_vendor_id == Some(0x1002)));
     may_use_amd && !amd_driver_ok
 }
@@ -406,7 +405,10 @@ pub fn detect_for_game(game_exe: &Path) -> Hardware {
             hardware.max_preset = presets::max_unlocked_tier(vram_gb, ram_gb).id();
         }
         if detection.amd_adapter_present {
-            hardware.amd_driver = detect_amd_driver(None);
+            // `detect()` already read the driver when the primary adapter is AMD.
+            if hardware.amd_driver.is_none() {
+                hardware.amd_driver = detect_amd_driver(None);
+            }
             hardware.amd_driver_ok = hardware
                 .amd_driver
                 .as_deref()
@@ -565,8 +567,8 @@ pub fn detect() -> Hardware {
 #[cfg(test)]
 mod tests {
     use super::{
-        common_adapter_vendor, is_rdna4, largest_adapter_of_vendor, resolve_game_vendor_or_assume, parse_gpu_preference, resolve_game_vendor,
-        should_block_amd_driver,
+        common_adapter_vendor, is_rdna4, largest_adapter_of_vendor, parse_gpu_preference,
+        resolve_game_vendor, resolve_game_vendor_or_assume, should_block_amd_driver,
     };
 
     #[test]
@@ -593,10 +595,10 @@ mod tests {
 
     #[test]
     fn amd_driver_gate_covers_unverified_mixed_adapter_systems() {
-        assert!(should_block_amd_driver(None, false, Some(0x10de), true, false));
-        assert!(should_block_amd_driver(None, false, Some(0x1002), false, false));
-        assert!(!should_block_amd_driver(Some(0x10de), false, Some(0x1002), true, false));
-        assert!(!should_block_amd_driver(None, false, Some(0x10de), true, true));
+        assert!(should_block_amd_driver(None, Some(0x10de), true, false));
+        assert!(should_block_amd_driver(None, Some(0x1002), false, false));
+        assert!(!should_block_amd_driver(Some(0x10de), Some(0x1002), true, false));
+        assert!(!should_block_amd_driver(None, Some(0x10de), true, true));
     }
 
     #[test]
@@ -636,10 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn assumed_nvidia_still_gates_an_old_amd_driver_when_an_amd_adapter_exists() {
-        assert!(should_block_amd_driver(Some(0x10de), true, Some(0x10de), true, false));
-        assert!(!should_block_amd_driver(Some(0x10de), true, Some(0x10de), false, false));
-        assert!(!should_block_amd_driver(Some(0x10de), false, Some(0x10de), true, false));
+    fn assumed_gpu_gates_the_amd_driver_only_when_the_assumed_vendor_is_amd() {
+        // Ryzen iGPU + RTX laptop, high-performance adapter assumed to be NVIDIA: not blocked.
+        assert!(!should_block_amd_driver(Some(0x10de), Some(0x10de), true, false));
+        // Intel iGPU + Radeon dGPU, high-performance adapter assumed to be AMD: blocked.
+        assert!(should_block_amd_driver(Some(0x1002), Some(0x8086), true, false));
+        assert!(!should_block_amd_driver(Some(0x1002), Some(0x8086), true, true));
     }
 
     #[test]

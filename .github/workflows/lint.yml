@@ -28,8 +28,8 @@ jobs:
         with:
           node-version: "22"
       # Install exactly what launcher/pnpm-lock.yaml pins (the release build uses pnpm too).
+      # corepack installs the exact pnpm pinned by launcher/package.json (packageManager).
       - run: corepack enable
-      - run: corepack prepare pnpm@10 --activate
       - run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: launcher
       - run: pnpm test
