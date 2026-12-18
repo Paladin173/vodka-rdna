@@ -220,6 +220,20 @@ test('Auto frame generator follows Rust: DLSS only when no vendor was resolved',
   assert.equal(generator(), 'xess')
 })
 
+test('saved Reflex never blocks Play, but other NVIDIA-only values do', () => {
+  const globals = {
+    config: { launch: { useMfgUnlocker: false, dlssPreset: 'default', dlssInt8: 'off' } },
+    values: { reflex: 'on' },
+    pendingSettingWrites: {},
+    isNvidiaOnlySettingActivation: (key, value) =>
+      (key === 'reflex' && value === 'on') || (key === 'upscaler' && value === 'dlss'),
+  }
+  const enabled = launcherFunction('hasEnabledNvidiaOnlySettings', globals)
+  assert.equal(enabled(), false)
+  globals.values.upscaler = 'dlss'
+  assert.equal(enabled(), true)
+})
+
 test('mixed-vendor NVIDIA hardware offers opt-in only after explicit acknowledgement', () => {
   const globals = {
     gpuDetectionComplete: true,
@@ -272,6 +286,8 @@ test('Play and shader preparation refuse saved NVIDIA settings on an unverified 
       isGpuSafetyReady: () => true,
       canUseNvidiaOnlySettings: () => false,
       hasEnabledNvidiaOnlySettings: () => true,
+      launchAnywayWithNvidiaSettings: false,
+      blockedLaunchKind: 'play',
       ready: true,
       commitCustomEnvInput: async () => 'saved',
       starting: false,
@@ -292,6 +308,11 @@ test('Play and shader preparation refuse saved NVIDIA settings on an unverified 
     await launcherFunction('launchProcess', globals)(kind)
     assert.equal(started, false)
     assert.match(notice, /not confirmed as NVIDIA/)
+    assert.equal(globals.blockedLaunchKind, kind)
+    // "Launch anyway" lets the same launch through for the session.
+    globals.launchAnywayWithNvidiaSettings = true
+    await launcherFunction('launchProcess', globals)(kind)
+    assert.equal(started, true)
   }
 })
 
@@ -399,7 +420,7 @@ test('a late GPU result cannot overwrite a newer detection', async () => {
   assert.equal(globals.hardware.gameVendorId, 0x1002)
 })
 
-test('background detection locks NVIDIA actions until the result arrives', async () => {
+test('background detection keeps the last result usable; a blocking refresh locks until it arrives', async () => {
   let finish
   const globals = {
     hardwareRequest: 0,
@@ -407,6 +428,7 @@ test('background detection locks NVIDIA actions until the result arrives', async
     config: { paths: { larpExe: 'vodka.exe' }, launch: { cpuOptimized: true } },
     gpuDetectionComplete: true,
     dangerousNvidiaSettingsEnabled: false,
+    launchAnywayWithNvidiaSettings: false,
     hardware: { gameVendorId: 0x10de, gameGpu: 'NVIDIA' },
     invoke: () => new Promise(resolve => { finish = resolve }),
     tab: 'Play',
@@ -418,15 +440,20 @@ test('background detection locks NVIDIA actions until the result arrives', async
     setNotice: () => {},
     t: s => s,
   }
-  const pending = launcherFunction('detectHardware', globals)(true)
+  const detect = launcherFunction('detectHardware', globals)
+  const background = detect(true)
+  assert.equal(globals.gpuDetectionComplete, true)
+  finish({ gameVendorId: 0x1002, gameGpu: 'AMD' })
+  assert.equal(await background, true)
+  assert.equal(globals.hardware.gameVendorId, 0x1002)
+  const blocking = detect(false)
   assert.equal(globals.gpuDetectionComplete, false)
   finish({ gameVendorId: 0x1002, gameGpu: 'AMD' })
-  assert.equal(await pending, true)
+  assert.equal(await blocking, true)
   assert.equal(globals.gpuDetectionComplete, true)
-  assert.equal(globals.hardware.gameVendorId, 0x1002)
 })
 
-test('a view rendered during unchanged background detection unlocks after completion', async () => {
+test('a view rendered during an unchanged blocking detection unlocks after completion', async () => {
   let finish
   const pane = { innerHTML: '', setAttribute: () => {} }
   const canvas = { classList: { toggle: () => {} } }
@@ -452,7 +479,7 @@ test('a view rendered during unchanged background detection unlocks after comple
   }
   const refresh = launcherFunction('detectHardware', globals)
   const render = launcherFunction('renderPane', globals)
-  const pending = refresh(true)
+  const pending = refresh(false)
   render()
   assert.equal(pane.innerHTML, 'disabled')
   finish(gpu)

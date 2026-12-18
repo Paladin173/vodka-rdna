@@ -123,8 +123,9 @@ fn query_reg_output(args: &[&str]) -> Option<String> {
 fn extract_reg_value(section: &str, name: &str) -> Option<String> {
     section.lines().find_map(|line| {
         let line = line.trim();
-        let rest = line.strip_prefix(name)?;
-        if !rest.starts_with(char::is_whitespace) {
+        // Windows paths are case-insensitive: a preference saved with other casing still matches.
+        let (head, rest) = (line.get(..name.len())?, line.get(name.len()..)?);
+        if !head.eq_ignore_ascii_case(name) || !rest.starts_with(char::is_whitespace) {
             return None;
         }
         let rest = rest.trim_start();
@@ -653,6 +654,17 @@ mod tests {
         // Intel iGPU + Radeon dGPU, high-performance adapter assumed to be AMD: blocked.
         assert!(should_block_amd_driver(Some(0x1002), Some(0x8086), true, false));
         assert!(!should_block_amd_driver(Some(0x1002), Some(0x8086), true, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_value_names_match_case_insensitively() {
+        let out = "    F:\\Games\\Vodka.exe    REG_SZ    GpuPreference=2;\r\n";
+        assert_eq!(
+            super::extract_reg_value(out, "f:\\games\\vodka.exe").as_deref(),
+            Some("GpuPreference=2;")
+        );
+        assert_eq!(super::extract_reg_value(out, "f:\\games\\other.exe"), None);
     }
 
     #[test]
