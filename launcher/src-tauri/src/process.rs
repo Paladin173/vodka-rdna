@@ -338,6 +338,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WINDOW_TITLE",
+    "LARP_WINDOW_ICON",
     "LARP_WINDOW_STATS",
     "LARP_WINDOW_STATS_METRICS",
     "LARP_ULTRAWIDE",
@@ -612,6 +613,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .filter_map(|(enabled, name)| enabled.then_some(name))
         .collect::<Vec<_>>()
         .join(",");
+        child.env("LARP_WINDOW_ICON", if launch.window_icon { "1" } else { "0" });
         child.env("LARP_WINDOW_TITLE", &launch.window_title).env(
             "LARP_WINDOW_STATS",
             if launch.show_window_stats { "1" } else { "0" },
@@ -1900,6 +1902,7 @@ mod tests {
         launch.dstorage_cache_gb = Some(4);
         launch.pipeline_workers = Some(12);
         launch.window_title = "GTA6-testing".into();
+        launch.window_icon = false;
         launch.show_window_stats = false;
         launch.window_stats_cpu = false;
         launch.window_stats_gpu = false;
@@ -1921,6 +1924,7 @@ mod tests {
             "LARP_DSTORAGE_CACHE_GB",
             "LARP_PIPELINE_WORKERS",
             "LARP_WINDOW_TITLE",
+            "LARP_WINDOW_ICON",
             "LARP_WINDOW_STATS",
             "LARP_WINDOW_STATS_METRICS",
         ] {
@@ -1933,6 +1937,10 @@ mod tests {
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_WINDOW_TITLE")],
             Some(std::ffi::OsStr::new("GTA6-testing"))
+        );
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_WINDOW_ICON")],
+            Some(std::ffi::OsStr::new("0"))
         );
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_WINDOW_STATS")],

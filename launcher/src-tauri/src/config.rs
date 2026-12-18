@@ -115,6 +115,7 @@ pub struct LaunchOptions {
     pub game_language: String,
     pub overlay_language: String,
     pub window_title: String,
+    pub window_icon: bool,
     pub show_window_stats: bool,
     pub window_stats_cpu: bool,
     pub window_stats_ram: bool,
@@ -171,10 +172,11 @@ impl Default for LaunchOptions {
             game_language: "auto".into(),
             overlay_language: "auto".into(),
             window_title: DEFAULT_WINDOW_TITLE.into(),
+            window_icon: true,
             show_window_stats: true,
             window_stats_cpu: true,
             window_stats_ram: true,
-            window_stats_gpu: true,
+            window_stats_gpu: false,
             window_stats_vram: true,
             window_stats_fps: true,
             window_stats_frame_time: true,
@@ -530,6 +532,7 @@ impl Config {
             "LARP_STREAMLINE_DIR",
             "LARP_MNK_BINDINGS",
             "LARP_WINDOW_TITLE",
+            "LARP_WINDOW_ICON",
             "LARP_WINDOW_STATS",
             "LARP_WINDOW_STATS_METRICS",
         ];
@@ -734,11 +737,12 @@ mod tests {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"console": "series-x"}}"#).unwrap();
         assert_eq!(config.launch.window_title, DEFAULT_WINDOW_TITLE);
+        assert!(config.launch.window_icon);
         assert!(config.launch.show_window_stats);
+        assert!(!config.launch.window_stats_gpu, "GPU sampling is opt-in");
         assert!(
             config.launch.window_stats_cpu
                 && config.launch.window_stats_ram
-                && config.launch.window_stats_gpu
                 && config.launch.window_stats_vram
                 && config.launch.window_stats_fps
                 && config.launch.window_stats_frame_time
@@ -747,7 +751,9 @@ mod tests {
         );
 
         config.launch.window_title = "GTA6-testing".into();
+        config.launch.window_icon = false;
         config.launch.show_window_stats = false;
+        config.launch.window_stats_gpu = true;
         config.launch.window_stats_cpu = false;
         config.launch.window_stats_fps = false;
         config.launch.window_stats_resolution = false;
@@ -756,7 +762,9 @@ mod tests {
         config.save(dir.path()).unwrap();
         let loaded = Config::load(dir.path()).unwrap();
         assert_eq!(loaded.launch.window_title, "GTA6-testing");
+        assert!(!loaded.launch.window_icon);
         assert!(!loaded.launch.show_window_stats);
+        assert!(loaded.launch.window_stats_gpu);
         assert!(!loaded.launch.window_stats_cpu);
         assert!(loaded.launch.window_stats_ram);
         assert!(!loaded.launch.window_stats_fps);
@@ -867,6 +875,13 @@ mod tests {
             .insert("LARP_GAME_DIR".into(), "D:\\other".into());
         assert!(config.validate().is_err());
         config.launch.custom_env.remove("LARP_GAME_DIR");
+
+        config
+            .launch
+            .custom_env
+            .insert("LARP_WINDOW_ICON".into(), "0".into());
+        assert!(config.validate().is_err());
+        config.launch.custom_env.remove("LARP_WINDOW_ICON");
 
         config
             .launch

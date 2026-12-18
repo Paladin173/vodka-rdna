@@ -43,12 +43,14 @@ pub(crate) struct MetricSelection {
     pub(crate) resolution: bool,
 }
 
+/// Everything but the GPU engine counter, which is opt-in: it is the costly
+/// reading (a system-wide performance-counter query each second).
 impl Default for MetricSelection {
     fn default() -> Self {
         Self {
             cpu: true,
             ram: true,
-            gpu: true,
+            gpu: false,
             vram: true,
             fps: true,
             frame_time: true,
@@ -65,10 +67,11 @@ impl MetricSelection {
     }
 
     fn from_metrics(selected: Option<&str>) -> Self {
+        let Some(selected) = selected else {
+            return Self::default();
+        };
         let enabled = |name: &str| {
-            selected.map_or(true, |metrics| {
-                metrics.split(',').any(|metric| metric.trim() == name)
-            })
+            selected.split(',').any(|metric| metric.trim() == name)
         };
         Self {
             cpu: enabled("cpu"),
@@ -524,6 +527,58 @@ mod tests {
     }
 
     #[test]
+    fn gpu_sampling_is_opt_in() {
+        assert!(!MetricSelection::default().gpu);
+        assert!(!MetricSelection::from_metrics(None).gpu);
+        assert!(MetricSelection::from_metrics(Some("gpu")).gpu);
+    }
+
+    #[test]
+    fn process_ram_reports_a_working_set_inside_physical_memory() {
+        let (used, total) = process_ram().expect("the process can read its own memory");
+        assert!(used > 0 && used <= total, "used {used} of {total}");
+    }
+
+    #[test]
+    fn sampler_reads_cpu_after_a_first_interval_and_respects_the_selection() {
+        let mut sampler = Sampler::new();
+        let only_cpu = MetricSelection {
+            cpu: true,
+            ram: false,
+            gpu: false,
+            vram: false,
+            fps: false,
+            frame_time: false,
+            draws: false,
+            resolution: false,
+        };
+        // The first reading has no interval to measure yet.
+        let first = sampler.sample(only_cpu, None, Some((1, 2)), Some((3, 4)));
+        assert_eq!(first, Readings::default());
+
+        let spin = Instant::now();
+        while spin.elapsed() < std::time::Duration::from_millis(60) {
+            std::hint::black_box(spin.elapsed());
+        }
+        let second = sampler.sample(only_cpu, None, Some((1, 2)), Some((3, 4)));
+        let cpu = second.cpu_percent.expect("a second reading has an interval");
+        assert!((0.0..=100.0).contains(&cpu), "cpu {cpu}");
+        assert_eq!((second.ram, second.gpu_percent, second.vram, second.resolution), (None, None, None, None));
+    }
+
+    #[test]
+    fn gpu_counter_is_absent_or_in_range() {
+        // PDH may be unavailable (no GPU engine counters, a service-less
+        // session); either outcome is fine, but a value must be a percentage.
+        let Some(mut counter) = GpuCounter::new("luid_0x00000000_0x00000000") else {
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // No engine of this process belongs to that adapter, so there is no reading.
+        assert_eq!(counter.sample(), None);
+    }
+
+    #[test]
     fn caption_contains_requested_stats_and_game_name() {
         let gib = 1u64 << 30;
         let frame = FrameStats {
@@ -540,7 +595,12 @@ mod tests {
         };
 
         assert_eq!(
-            format_title("GTA6-testing", true, MetricSelection::default(), frame),
+            format_title(
+                "GTA6-testing",
+                true,
+                MetricSelection { gpu: true, ..MetricSelection::default() },
+                frame
+            ),
             "GTA6-testing | VODKA 60 fps 16.7 ms/frame 1074 draws/frame | CPU 40% RAM 8.0/32.0 GB (25%) | GPU 92% VRAM 12.0/24.0 GB (50%) | 2560x1440"
         );
     }

@@ -53,6 +53,7 @@ export interface LaunchOptions {
   gameLanguage: string
   overlayLanguage: string
   windowTitle: string
+  windowIcon: boolean
   showWindowStats: boolean
   windowStatsCpu: boolean
   windowStatsRam: boolean

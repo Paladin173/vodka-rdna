@@ -2759,6 +2759,20 @@ function drawSettingsTabContent(): void {
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
+                <label class="setting-label" for="option-windowIcon">${esc(t('Use VODKA Window Icon'))}</label>
+              </div>
+              <p class="setting-desc">${esc(t('Replaces the game window’s icon with the VODKA icon. Turn off to keep the game’s own icon. Changes apply on next launch.'))}</p>
+            </div>
+            <div class="setting-control-cell">
+              <label class="switch">
+                <input id="option-windowIcon" type="checkbox" data-option="windowIcon"${config.launch.windowIcon ? ' checked' : ''}>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
                 <label class="setting-label" for="option-showWindowStats">${esc(t('Show Performance Stats in Title Bar'))}</label>
               </div>
               <p class="setting-desc">${esc(t('Shows the selected performance metrics in the game window title bar. Configure each metric below. Changes apply on next launch.'))}</p>
@@ -4267,9 +4281,11 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
       ? 'Resolution'
       : key === 'windowTitle'
         ? 'Game Window Title'
-        : key === 'showWindowStats'
-          ? 'Show Performance Stats in Title Bar'
-          : WINDOW_STATS_METRIC_LABELS[key] ?? field?.label ?? key
+        : key === 'windowIcon'
+          ? 'Use VODKA Window Icon'
+          : key === 'showWindowStats'
+            ? 'Show Performance Stats in Title Bar'
+            : WINDOW_STATS_METRIC_LABELS[key] ?? field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()
