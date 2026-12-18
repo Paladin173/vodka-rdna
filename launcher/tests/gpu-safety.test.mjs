@@ -82,6 +82,7 @@ test('a stale recommendation cannot apply a preset while GPU detection is pendin
 
 test('a stale segmented control cannot enable NVIDIA settings but can clear them', () => {
   const globals = {
+    WINDOW_STATS_METRIC_LABELS: {},
     NVIDIA_ONLY_FIELD_KEYS: new Set(['useMfgUnlocker', 'dlssInt8']),
     canUseNvidiaOnlySettings: () => false,
     nvidiaLockedMessage: () => 'locked',

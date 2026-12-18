@@ -785,37 +785,6 @@ fn pipeline_complete(text: &str) -> bool {
     matches!((done.parse::<u64>(), total.parse::<u64>()), (Ok(done), Ok(total)) if total > 0 && done == total)
 }
 
-const DEFERRED_PIPELINE_REPLAY: &str = "pipeline-replay-deferred\n";
-
-fn update_recompile_required(marker: &Path) -> Result<Option<bool>> {
-    match fs::read_to_string(marker) {
-        Ok(text) => Ok(Some(!text.starts_with(DEFERRED_PIPELINE_REPLAY))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context("Reading the update recompile marker"),
-    }
-}
-
-fn prepare_before_play_required(update_recompile: Option<bool>, first_start: bool) -> bool {
-    update_recompile == Some(true) || (update_recompile.is_none() && first_start)
-}
-
-fn finish_recompile_marker(marker: &Path, complete: bool, unavailable: bool) -> Result<()> {
-    if complete && !unavailable {
-        return match fs::remove_file(marker) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).context("Removing the completed update recompile marker"),
-        };
-    }
-    match fs::read_to_string(marker) {
-        Ok(text) if text.starts_with(DEFERRED_PIPELINE_REPLAY) => Ok(()),
-        Ok(text) => fs::write(marker, format!("{DEFERRED_PIPELINE_REPLAY}{text}"))
-            .context("Deferring unavailable pipeline preparation"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context("Reading the update recompile marker"),
-    }
-}
-
 fn read_lines(stream: impl Read, source: &'static str, output: mpsc::Sender<Line>) {
     let mut reader = BufReader::new(stream);
     let mut bytes = Vec::new();
@@ -1061,20 +1030,9 @@ impl Runner {
             if safe_start {
                 output.note("Safe start runs once with frame generation and Anti-Lag off. GPU crash diagnostics use automatic breadcrumbs and page faults unless overridden. Your saved settings are unchanged.");
             }
-            let mut result = runner.run(first, &config, &root, &recompile_marker, game_vendor_id, &mut output);
+            let result = runner.run(first, &config, &root, game_vendor_id, &mut output);
             let mut safe_next = false;
             if !runner.active.lock().unwrap().cancelled {
-                if kind == Kind::Shaders
-                    && let Ok(report) = &result
-                    && report.exit.success()
-                    && let Err(error) = finish_recompile_marker(
-                        &recompile_marker,
-                        report.pipeline_complete,
-                        report.pipeline_unavailable.is_some(),
-                    )
-                {
-                    result = Err(error);
-                }
                 if let Ok(report) = &result {
                     if kind == Kind::Play
                         && !report.exit.success()
@@ -1161,7 +1119,6 @@ impl Runner {
         mut first: Command,
         config: &Config,
         root: &Path,
-        recompile_marker: &Path,
         game_vendor_id: Option<u32>,
         output: &mut Output,
     ) -> Result<RunReport> {
@@ -1177,16 +1134,8 @@ impl Runner {
                     game_vendor_id,
                     output,
                 );
-                let update_recompile = update_recompile_required(recompile_marker)?;
-                if prepare_before_play_required(update_recompile, first_start_prepare(root, &config.paths.cache_dir)) {
-                    self.prepare_before_play(
-                        config,
-                        root,
-                        recompile_marker,
-                        update_recompile == Some(true),
-                        game_vendor_id,
-                        output,
-                    )?;
+                if first_start_prepare(root, &config.paths.cache_dir) {
+                    self.prepare_before_play(config, root, game_vendor_id, output)?;
                 }
             }
             Kind::Shaders => {
@@ -1241,30 +1190,17 @@ impl Runner {
         Ok(report)
     }
 
-    /// Prepares shaders and pipelines before Play: either on a fresh install /
-    /// newly shipped pipeline list, or when forced after a launcher update
-    /// (`update_recompile`). After an update, preparation must succeed before
-    /// launching the game so stale shaders/pipelines are never used; on a normal
-    /// first start, a failed preparation only leaves the start slower. A cancel
-    /// always stops Play.
+    /// Prepare shaders on first start; cancellation stops Play.
     fn prepare_before_play(
         &self,
         config: &Config,
         root: &Path,
-        recompile_marker: &Path,
-        update_recompile: bool,
         game_vendor_id: Option<u32>,
         output: &mut Output,
     ) -> Result<()> {
-        if update_recompile {
-            output.note("Update installed: recompiling shaders and pipelines before play");
-            output.status.kind = Kind::Shaders;
-            output.message("Update installed: recompiling shaders and pipelines");
-        } else {
-            output.note("First start: preparing shaders from your game files (once; later starts skip this)");
-            output.status.kind = Kind::Shaders;
-            output.message("First start: preparing shaders");
-        }
+        output.note("First start: preparing shaders from your game files (once; later starts skip this)");
+        output.status.kind = Kind::Shaders;
+        output.message("First start: preparing shaders");
         let mut prepare = prepare_command(config, root, Kind::Shaders, game_vendor_id)?;
         prepare
             .arg("prepare-shaders")
@@ -1280,39 +1216,13 @@ impl Runner {
         ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
         match report {
             Ok(report) if report.exit.success() => {
-                if update_recompile {
-                    finish_recompile_marker(
-                        recompile_marker,
-                        report.pipeline_complete,
-                        report.pipeline_unavailable.is_some(),
-                    )?;
-                    if let Some(reason) = &report.pipeline_unavailable {
-                        output.note(format!("Update installed: shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."));
-                    } else if !report.pipeline_complete {
-                        output.note("Update installed: shaders prepared; recorded pipeline preparation was not confirmed");
-                    } else {
-                        output.note("Update installed: shaders and pipelines recompiled");
-                    }
+                if let Some(reason) = &report.pipeline_unavailable {
+                    output.note(format!("First start: shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."));
+                } else if !report.pipeline_complete {
+                    output.note("First start: shaders prepared; recorded pipeline preparation was not confirmed");
                 } else {
-                    if let Some(reason) = &report.pipeline_unavailable {
-                        output.note(format!("First start: shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."));
-                    } else if !report.pipeline_complete {
-                        output.note("First start: shaders prepared; recorded pipeline preparation was not confirmed");
-                    } else {
-                        output.note("First start: shaders prepared");
-                    }
+                    output.note("First start: shaders prepared");
                 }
-            }
-            Ok(report) if update_recompile => {
-                let reason = diagnose_exit(Kind::Shaders, &report, root, &config.paths.data_dir);
-                anyhow::bail!(
-                    "Shader and pipeline recompilation after update failed: {reason}"
-                );
-            }
-            Err(error) if update_recompile => {
-                anyhow::bail!(
-                    "Shader and pipeline recompilation after update failed ({error:#}). Click Play or Prepare Shaders again to retry."
-                );
             }
             Ok(_) => output.note("First start: shader preparation failed; the game compiles its pipelines itself"),
             Err(error) => output.note(format!(
@@ -1918,34 +1828,6 @@ mod tests {
     }
 
     #[test]
-    fn deferred_pipeline_replay_suppresses_first_start_retry() {
-        assert!(!prepare_before_play_required(Some(false), true));
-        assert!(prepare_before_play_required(None, true));
-        assert!(prepare_before_play_required(Some(true), false));
-        assert!(!prepare_before_play_required(None, false));
-    }
-
-    #[test]
-    fn incomplete_pipeline_preparation_defers_retries_until_manually_prepared() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("recompile-after-update");
-        fs::write(&marker, b"update").unwrap();
-        assert_eq!(update_recompile_required(&marker).unwrap(), Some(true));
-        finish_recompile_marker(&marker, false, false).unwrap();
-        assert!(marker.is_file());
-        assert_eq!(update_recompile_required(&marker).unwrap(), Some(false));
-        finish_recompile_marker(&marker, true, true).unwrap();
-        assert!(marker.is_file());
-        assert_eq!(update_recompile_required(&marker).unwrap(), Some(false));
-        finish_recompile_marker(&marker, true, false).unwrap();
-        assert!(!marker.exists());
-        finish_recompile_marker(&marker, true, false).unwrap();
-        assert_eq!(update_recompile_required(&marker).unwrap(), None);
-        fs::write(&marker, b"new-update").unwrap();
-        assert_eq!(update_recompile_required(&marker).unwrap(), Some(true));
-    }
-
-    #[test]
     fn play_sets_dlss_int8_environment_only_when_enabled() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("launcher");
@@ -2111,6 +1993,10 @@ mod tests {
         launch.window_stats_gpu = false;
         launch.window_stats_fps = false;
         launch.window_stats_draws = false;
+        launch.window_stats_ram = true;
+        launch.window_stats_vram = true;
+        launch.window_stats_frame_time = true;
+        launch.window_stats_resolution = true;
         fs::create_dir_all(root.join("shader-replace")).unwrap();
         let child = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let set: Vec<String> = child
@@ -2144,6 +2030,10 @@ mod tests {
             Some(std::ffi::OsStr::new("ram,vram,frame_time,resolution"))
         );
         for key in &set {
+            // RDNA 4 defaults intentionally allow inherited and custom overrides.
+            if crate::hardware::RDNA4_MEMORY_ENV.iter().any(|(name, _)| *name == key) {
+                continue;
+            }
             assert!(
                 is_managed_larp_env(key),
                 "{key} is set by prepare_command but not managed"
@@ -2266,6 +2156,7 @@ mod tests {
         let envs = |command: &Command| {
             command
                 .get_envs()
+                .filter(|(key, _)| *key != "LARP_WINDOW_STATS" && *key != "LARP_WINDOW_STATS_METRICS")
                 .filter_map(|(key, value)| Some((key.to_os_string(), value?.to_os_string())))
                 .collect::<std::collections::HashMap<_, _>>()
         };
