@@ -1908,6 +1908,21 @@ dd {
   pointer-events: auto;
 }
 
+.setting-row.is-nvidia-clearable .revert-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.setting-row.is-nvidia-clearable {
+  opacity: 1;
+}
+
+.setting-row.is-nvidia-clearable .setting-info,
+.setting-row.is-nvidia-clearable .setting-control-cell > :not(.revert-btn),
+.setting-row.is-nvidia-clearable .path-input-group {
+  opacity: 0.44;
+}
+
 .revert-btn:hover:not(:disabled) {
   color: var(--fg);
 }

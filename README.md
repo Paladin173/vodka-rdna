@@ -28,6 +28,8 @@
    powershell -ExecutionPolicy Bypass -File .\play.ps1 -Game 'D:\Games\YourGameFolder'
    ```
 
+   NVIDIA-only controls are locked when the game's GPU is not NVIDIA; on systems with an AMD or NVIDIA adapter present they can be enabled for the current launcher session with a warning. Saved NVIDIA-only settings are not changed automatically, but Play and shader preparation are blocked while any are enabled on a non-NVIDIA game GPU: use the "Clear NVIDIA settings" button in the notice, or each setting's reset button. The game's GPU comes from its Windows graphics preference (Settings → System → Display → Graphics) when set; with several GPU vendors and no preference, the launcher assumes the high-performance GPU, which is what Windows uses on most hybrid laptops, and still checks the AMD driver version if an AMD adapter is present. GPU detection refreshes when the launcher regains focus and before Play.
+
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
    - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.

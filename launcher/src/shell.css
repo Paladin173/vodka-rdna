@@ -1655,7 +1655,8 @@ select:disabled {
   flex-wrap: wrap;
 }
 
-.mod-row.is-disabled .runtime-info {
+.mod-row.is-disabled .runtime-info,
+.runtime-row.is-locked .runtime-info {
   opacity: 0.62;
 }
 

@@ -182,6 +182,13 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vendorId: number | null
+  gameGpu: string | null
+  gameVendorId: number | null
+  /** The game vendor is the high-performance adapter's, assumed because no GPU preference is set. */
+  gameGpuAssumed: boolean
+  amdAdapterPresent: boolean
+  nvidiaAdapterPresent: boolean
+  intelAdapterPresent: boolean
   /** An AMD RX 9000 (RDNA 4) card: the memory tuning is on by default. */
   rdna4: boolean
   vramBytes: number | null
@@ -289,6 +296,7 @@ export interface SetupCheck {
   status: 'ok' | 'warn' | 'bad' | 'info'
   detail: string
   fix?: string | null
+  fixLink?: 'amd-driver' | 'nvidia-driver' | null
   admin: boolean
   reboot: boolean
 }
