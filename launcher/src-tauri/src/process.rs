@@ -1727,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn play_auto_uses_xess_on_non_nvidia_with_streamline_installed() {
+    fn play_and_shader_preparation_auto_use_xess_on_non_nvidia_with_streamline_installed() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let game = root.join("game");
@@ -1756,11 +1756,13 @@ mod tests {
             (Some(0x10de), false),
             (None, false),
         ] {
-            let child = prepare_command(&config, root, Kind::Play, vendor).unwrap();
-            let uses_xess = child.get_envs().any(|(key, value)| {
-                key == "LARP_XESS_FG" && value == Some(std::ffi::OsStr::new("2"))
-            });
-            assert_eq!(uses_xess, xess_expected, "GPU vendor {vendor:?}");
+            for kind in [Kind::Play, Kind::Shaders] {
+                let child = prepare_command(&config, root, kind, vendor).unwrap();
+                let uses_xess = child.get_envs().any(|(key, value)| {
+                    key == "LARP_XESS_FG" && value == Some(std::ffi::OsStr::new("2"))
+                });
+                assert_eq!(uses_xess, xess_expected, "GPU vendor {vendor:?}");
+            }
         }
     }
 
@@ -2273,9 +2275,9 @@ mod tests {
         config.launch.lazy_pipelines = true;
         config.launch.custom_env.insert("LARP_DEPTH_OF_FIELD".into(), "0".into());
 
-        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        let prepare = prepare_command(&config, &root, Kind::Shaders, None).unwrap();
         assert!(!config.paths.game_dir.join("bindings.ini").exists());
-        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        let play = prepare_command(&config, &root, Kind::Play, None).unwrap();
         let envs = |command: &Command| {
             command
                 .get_envs()
@@ -2287,9 +2289,9 @@ mod tests {
         assert_eq!(prepare, play, "preparation and gameplay environments differ");
 
         config.paths.bindings = dir.path().join("custom-bindings.ini");
-        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        let prepare = prepare_command(&config, &root, Kind::Shaders, None).unwrap();
         assert!(!config.paths.bindings.exists());
-        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        let play = prepare_command(&config, &root, Kind::Play, None).unwrap();
         assert_eq!(envs(&prepare), envs(&play), "custom bindings environments differ");
     }
 
